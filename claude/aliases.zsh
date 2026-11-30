@@ -64,7 +64,8 @@ export CODEX_REVIEW_EFFORT_SPEC="max"
 # The 0.15 tiers spent ~40 points a day, about one window per reset. So until CODEX_BOOST_UNTIL, full diff and spec reviews use them again.
 # Rechecks and the commit hook stay on Luna. The 90 % downgrade still applies. Past the date, or with CODEX_BOOST_UNTIL unset, the tiers above apply.
 # 2 Nov 2026: extended to the end of November (set to 1 Dec, the check is "before that day"). The owner still has Codex resets left.
-export CODEX_BOOST_UNTIL="2026-12-01"
+# 30 Nov 2026: extended to the end of December. Two full resets (weekly + 5-hour) remain. They expire on 12 Dec 20:22 and 26 Dec 04:58 UTC.
+export CODEX_BOOST_UNTIL="2027-01-01"
 export CODEX_REVIEW_MODEL_BOOST="gpt-6.1-sol"        # ordinary diff review, ~1.1–1.7 % of the week per run (Luna max ~0.15–0.3 %)
 export CODEX_REVIEW_EFFORT_BOOST="medium"
 export CODEX_REVIEW_MODEL_RISKY_BOOST="gpt-6.1-sol"  # diff review with a focus. high sits between medium and xhigh (~1.9 % per run)
