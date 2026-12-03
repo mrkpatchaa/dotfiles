@@ -103,7 +103,8 @@ after_failure() {  # after_failure <lane> <rc> <out> <err> — record why the la
   local lane="$1" rc="$2" out="$3" err="$4"
   if [ "$rc" = 200 ] || { [ "$rc" -lt 200 ] && failed_on_limit "$out" "$err"; }; then
     mark_limited "$lane" limit "$err" "$out"
-    echo "codex-review: $lane is at its limit — back $(lane_back "$lane")$([ "$(lane_how "$lane")" = guessed ] && echo ' (no reset time given; that is the default re-probe delay)')" >&2; echo limit
+    if lane_balance "$lane"; then echo "codex-review: $lane has no balance left — skipped for a day; top up, then \`ai-limits clear $lane\`" >&2
+    else echo "codex-review: $lane is at its limit — back $(lane_back "$lane")$([ "$(lane_how "$lane")" = guessed ] && echo ' (no reset time given; that is the default re-probe delay)')" >&2; fi; echo limit
   elif [ "$rc" = 201 ]; then mark_limited "$lane" stalled; echo stalled
   elif [ "$rc" = 202 ]; then echo timeout   # still printing at the lane timeout: slow, not down. No skip (0.13.0): on 4 Oct 2026, 22 such kills each
                                             # paused Codex for 15 min in every repo, and every probe after the pause answered at once.
@@ -259,7 +260,10 @@ if [ "${REVIEW_NO_OPENCODE:-0}" != "1" ] && ! cheap_lane_off && command -v openc
     { if [ -n "${OLD:-}" ]; then echo "### git diff $OLD $TREE -- . ':(exclude)docs/tasks'"; git diff "$OLD" "$TREE" -- . ':(exclude)docs/tasks'; echo; fi
       echo "### git diff $BASE -- . ':(exclude)docs/tasks'"; git diff "$BASE" -- . ':(exclude)docs/tasks'; } > "$OC_TMP/review.diff" 2>&1
     OC_ATTACH=(-f "$OC_TMP/review.diff")
-    OC_PROMPT="You have no shell in this review. Where this prompt says to run a git command, its output is in the attached file review.diff, one section per command. Read other files of the worktree with your read tool. $PROMPT"
+    # 0.22.11: the attachment's text is already in the message, but on 25 Nov 2026 3 of 6 fallback tries went looking for review.diff
+    # (Glob "**/review.diff" → "Permission denied: external_directory"; read → "File not found") and each ran to its timeout (403–543 s).
+    # So say it is no file to open. Do not name its temp path: reads outside the worktree are denied, and a named path invites one.
+    OC_PROMPT="You have no shell in this review. Where this prompt says to run a git command, its output is already in this message: the attached text review.diff, one section headed '### git diff …' per command. It is not a file in the worktree or anywhere you can read: do not search for it, glob for it or open it with a tool, and read it from this message only. Read other files of the worktree with your read tool. $PROMPT"
   fi
   go_limited=0; OC_ISO="$(oc_standalone)"   # a private server per call: a killed review must not run on (see _common.sh)
   # Free models (OPENCODE_FREE_MODELS) are asked before the paid fallbacks; REVIEW_FREE=0 keeps them out of reviews.
@@ -290,7 +294,8 @@ if [ "${REVIEW_NO_OPENCODE:-0}" != "1" ] && ! cheap_lane_off && command -v openc
     if [ "$why" = cli ]; then echo "codex-review: opencode $(opencode --version 2>/dev/null) rejected the command line — every OpenCode model would fail the same way; codex-review needs updating for it" >&2; rm -f "$out" "$err"; break; fi
     # Go limits are per model on paper, but one exhausted model has been seen to block the whole subscription (anomalyco/opencode #49014).
     # Two Go models in a row at their limit → stop probing the rest and skip the provider until the earlier of the two resets.
-    if [ "$why" = limit ] && [ "$(provider_of "$m")" = opencode-go ]; then
+    # An empty balance is not a window limit (0.22.9): it does not count, or one balance mark would skip all of opencode-go for a day.
+    if [ "$why" = limit ] && [ "$(provider_of "$m")" = opencode-go ] && ! lane_balance "$m"; then
       go_limited=$(( go_limited + 1 ))
       if [ $go_limited -ge 2 ]; then cp "$(lane_key "$m")" "$(lane_key opencode-go)"; echo "codex-review: two Go models at their limit — skipping all of opencode-go until $(lane_back opencode-go)" >&2; rm -f "$out" "$err"; break; fi
     fi

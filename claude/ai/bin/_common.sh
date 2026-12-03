@@ -26,7 +26,12 @@ fmt_dur() { local s=$1; [ "$s" -lt 0 ] && s=0
   elif [ "$s" -ge 60 ]; then echo "$(( s / 60 )) min"
   else echo "${s}s"; fi; }
 
-# State file per lane: line 1 = epoch until which the lane is skipped, line 2 = how we know (reported | guessed | stalled | timeout | usage-snapshot), line 3 = the lane's own words.
+# Prepaid credit ran out ("Insufficient balance. Top up at …", DeepSeek through OpenCode, Nov 2026). No reset comes: mark_limited skips the lane
+# for a day, like model_disabled, instead of the 30-min guess that retried it on every review. `ai-limits clear <lane>` after a top-up.
+BALANCE_RE='insufficient (balance|credit|funds)|out of credits'
+lane_balance() { [ "$(lane_how "$1")" = balance ]; }
+
+# State file per lane: line 1 = epoch until which the lane is skipped, line 2 = how we know (reported | guessed | balance | stalled | timeout | usage-snapshot), line 3 = the lane's own words.
 _own_until() { local f u; f="$(lane_key "$1")"; [ -f "$f" ] || { echo 0; return; }
   u="$(sed -n '1p' "$f" | tr -cd '0-9')"; [ -n "$u" ] || u=$(( $(mtime "$f") + COOLDOWN ))   # empty file = written by plugin ≤ 0.3.0
   echo "$u"; }
@@ -42,7 +47,9 @@ mark_limited() { local lane="$1" kind="${2:-limit}" until="" how why="" n; [ $# 
     limit) until="$("$_PY" "$_BIN/_limits.py" reset "$@" 2>/dev/null | sed -n '1p' | tr -cd '0-9')"
            why="$(cat "$@" 2>/dev/null | grep -Eio ".{0,80}($HARD_LIMIT_RE).{0,120}" | tail -1)"
            [ -n "$why" ] || why="$(cat "$@" 2>/dev/null | grep -Eio ".{0,80}($LIMIT_RE).{0,120}" | tail -1)"
-           if [ -n "$until" ]; then how=reported; else how=guessed; until=$(( n + COOLDOWN )); fi ;;
+           if [ -n "$until" ]; then how=reported
+           elif cat "$@" 2>/dev/null | grep -Eiq "$BALANCE_RE"; then how=balance; until=$(( n + 86400 ))   # an empty balance stays empty until a top-up
+           else how=guessed; until=$(( n + COOLDOWN )); fi ;;
     usage-snapshot) until="$(printf '%s' "${1:-}" | tr -cd '0-9')"; how="$kind"; why="Codex's own usage data shows a window at 100%"; [ -n "$until" ] || until=$(( n + COOLDOWN )) ;;
     *)     until=$(( n + STALL_COOLDOWN )); how="$kind" ;;
   esac
@@ -143,8 +150,10 @@ free_models() { local m
   [ "$(git ${1:+-C "$1"} config --get ai-loop.freelane 2>/dev/null)" = off ] && return 0
   for m in $OPENCODE_FREE_MODELS; do recently_limited "$m" || printf '%s ' "$m"; done; }
 # cli_rejected <err> — the installed CLI refused the command line itself (a flag removed in an upgrade): every model would fail the same way,
-# so callers stop trying models and say so instead of skipping them as if they were down.
-cli_rejected() { grep -Eiq 'unrecognized (flag|option|argument)|unknown (flag|option)|unexpected argument' "$1" 2>/dev/null; }
+# so callers stop trying models and say so instead of skipping them as if they were down. A variant the model does not have counts too
+# (0.22.12): on 25 Nov 2026 GRUNT_VARIANT=xhigh failed every model with "Variant unavailable for opencode-go/deepseek-v4.1-flash: xhigh".
+# codex-review retries such a model without the variant first, so it never reaches this check with that message.
+cli_rejected() { grep -Eiq 'unrecognized (flag|option|argument)|unknown (flag|option)|unexpected argument|variant unavailable' "$1" 2>/dev/null; }
 # model_disabled <err> — the account has no access to this model (disabled in the OpenCode account, retired id): skip it for a day and say so,
 # instead of retrying it on every call (seen 1 and 3 Oct 2026: glm-5.3 "Model access is disabled", fledge-alpha "Model unavailable").
 model_disabled() { grep -Eiq 'model access is disabled|model unavailable|model not found|unknown model|no such model' "$1" 2>/dev/null; }

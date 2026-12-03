@@ -110,13 +110,16 @@ for m in $MODELS; do
   run_lane "grunt-run: $m" "$out" "$err" opencode run $OC_ISO --print-logs --agent "$AGENT" --model "$m${VARIANT:+#$VARIANT}" --auto "$BRIEF"; rc=$?   # opencode 2.x: variant rides on the model id
   if [ $rc -eq 0 ]; then if is_free "$m"; then echo "WORKER: $m (free)"; else echo "WORKER: $m"; fi; note_last grunt-run "$m" done "$AGENT"; cat "$out"; rm -f "$out" "$err"; exit 0; fi
   if [ $rc -eq 200 ] || { [ $rc -lt 200 ] && failed_on_limit "$out" "$err"; }; then
-    mark_limited "$m" limit "$err" "$out"; echo "grunt-run: $m is at its limit — back $(lane_back "$m"). Trying the next model" >&2
-    if [ "$(provider_of "$m")" = opencode-go ]; then go_limited=$(( go_limited + 1 ))   # one exhausted Go model can block the subscription (anomalyco/opencode #49014)
+    mark_limited "$m" limit "$err" "$out"
+    if lane_balance "$m"; then echo "grunt-run: $m has no balance left — skipped for a day; top up, then \`ai-limits clear $m\`. Trying the next model" >&2
+    else echo "grunt-run: $m is at its limit — back $(lane_back "$m"). Trying the next model" >&2; fi
+    if [ "$(provider_of "$m")" = opencode-go ] && ! lane_balance "$m"; then go_limited=$(( go_limited + 1 ))   # an empty balance is not a window limit   # one exhausted Go model can block the subscription (anomalyco/opencode #49014)
       if [ $go_limited -ge 2 ]; then cp "$(lane_key "$m")" "$(lane_key opencode-go)"; echo "grunt-run: two Go models at their limit — skipping all of opencode-go until $(lane_back opencode-go)" >&2; rm -f "$out" "$err"; break; fi; fi
   elif [ $rc -eq 201 ]; then mark_limited "$m" stalled
   elif [ $rc -eq 202 ]; then mark_limited "$m" timeout
   else echo "grunt-run: $m failed (exit $rc, not a limit). stderr:" >&2; grep -E '^[^ +-]' "$err" | tail -c 1500 >&2; echo >&2
     if model_disabled "$err"; then mark_disabled "$m"; echo "grunt-run: $m is not available to this account — skipped for a day; take it out of the model lists" >&2; rm -f "$out" "$err"; continue; fi
+    if variant_unavailable "$err"; then rm -f "$out" "$err"; claude_lane "GRUNT_VARIANT=$VARIANT is not a variant of $m"; echo "WORKER: none — $m has no variant \"$VARIANT\" (GRUNT_VARIANT), and every model would fail the same way. Unset GRUNT_VARIANT (default high) or set one the models have, and do this chunk yourself and say so in the report." >&2; exit 75; fi
     if cli_rejected "$err"; then rm -f "$out" "$err"; claude_lane "opencode rejected the command line"; echo "WORKER: none — opencode $(opencode --version 2>/dev/null) rejected the command line (see stderr above); grunt-run needs updating for it. Do this chunk yourself and say so in the report." >&2; exit 75; fi
     is_free "$m" && mark_limited "$m" stalled   # free periods end without notice: a retired free model is skipped for 15 min instead of failing every call
   fi
