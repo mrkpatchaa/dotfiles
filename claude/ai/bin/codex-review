@@ -260,7 +260,10 @@ if [ "${REVIEW_NO_OPENCODE:-0}" != "1" ] && ! cheap_lane_off && command -v openc
     { if [ -n "${OLD:-}" ]; then echo "### git diff $OLD $TREE -- . ':(exclude)docs/tasks'"; git diff "$OLD" "$TREE" -- . ':(exclude)docs/tasks'; echo; fi
       echo "### git diff $BASE -- . ':(exclude)docs/tasks'"; git diff "$BASE" -- . ':(exclude)docs/tasks'; } > "$OC_TMP/review.diff" 2>&1
     OC_ATTACH=(-f "$OC_TMP/review.diff")
-    OC_PROMPT="You have no shell in this review. Where this prompt says to run a git command, its output is in the attached file review.diff, one section per command. Read other files of the worktree with your read tool. $PROMPT"
+    # 0.22.11: the attachment's text is already in the message, but on 25 Nov 2026 3 of 6 fallback tries went looking for review.diff
+    # (Glob "**/review.diff" → "Permission denied: external_directory"; read → "File not found") and each ran to its timeout (403–543 s).
+    # So say it is no file to open. Do not name its temp path: reads outside the worktree are denied, and a named path invites one.
+    OC_PROMPT="You have no shell in this review. Where this prompt says to run a git command, its output is already in this message: the attached text review.diff, one section headed '### git diff …' per command. It is not a file in the worktree or anywhere you can read: do not search for it, glob for it or open it with a tool, and read it from this message only. Read other files of the worktree with your read tool. $PROMPT"
   fi
   go_limited=0; OC_ISO="$(oc_standalone)"   # a private server per call: a killed review must not run on (see _common.sh)
   # Free models (OPENCODE_FREE_MODELS) are asked before the paid fallbacks; REVIEW_FREE=0 keeps them out of reviews.
