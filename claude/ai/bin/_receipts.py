@@ -4,7 +4,8 @@
   _receipts.py write <dir> <out.json> <repo> <handoff> <n> <outcome> <sec> <before> <after>
       One receipt per spec run: <dir>/<YYYY-MM-DD>/<repo>-<HHMMSS>-<n>.json, then that night's SUMMARY.md again.
   _receipts.py report <dir> [--days N]
-      Accepted (the run's branch tip is in its base), rejected (not in it after 7 days), pending (younger).
+      Accepted (the branch tip stored by the run is in its base), rejected (not in it after 7 days), pending (younger).
+      A run that stored no tip and ended blocked built nothing: failed.
       A squash merge drops the tip from the base, so it reads as rejected: merge night branches with a merge commit.
   _receipts.py backfill <dir> <night.log> <night-output-dir> <repos-root>
       Receipts for the runs already in night.log, from the saved outputs. Skips a run that has a receipt.
@@ -177,11 +178,12 @@ def summary(day):
 
 
 def verdict(r, today):
+    """Only the tip stored at write time counts (0.22.10). No tip means the run built nothing: the branch it names may be built
+    later by another run, and its tip of today merged. The 45 s run of 11 Nov 2026 ended "blocked" with no tip and read "accepted"."""
     repo, tip = r.get("repo_path"), r.get("tip")
     base = resolve_base(repo, r.get("base")) if repo else (r.get("base") or "main")
-    if not tip:
-        branch = r.get("branch")
-        tip = git(repo, "rev-parse", "--verify", "-q", branch) if (repo and branch) else None
+    if not tip and r.get("status_after") == "blocked":
+        return "failed"
     if r.get("commits") == 0:
         return "rejected" if (today - dt.date.fromisoformat(r["date"])).days >= REJECT_AFTER_DAYS else "pending"
     if tip and repo and subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", tip, base],
