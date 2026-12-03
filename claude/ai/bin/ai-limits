@@ -65,6 +65,7 @@ for f in "$STATE_DIR"/*.limited; do
     reported) note="reset time given by the lane" ;;
     usage-snapshot) note="from Codex's own usage data, no request spent" ;;
     guessed) note="no reset time given — this is the default re-probe delay" ;;
+    balance) note="no balance left — top up, then \`ai-limits clear $lane\`" ;;
     stalled) note="went silent and was killed; short skip, then re-probed" ;;
     timeout) note="ran out of time and was killed; short skip, then re-probed" ;;
     *) note="$how" ;;

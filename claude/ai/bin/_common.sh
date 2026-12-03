@@ -26,7 +26,12 @@ fmt_dur() { local s=$1; [ "$s" -lt 0 ] && s=0
   elif [ "$s" -ge 60 ]; then echo "$(( s / 60 )) min"
   else echo "${s}s"; fi; }
 
-# State file per lane: line 1 = epoch until which the lane is skipped, line 2 = how we know (reported | guessed | stalled | timeout | usage-snapshot), line 3 = the lane's own words.
+# Prepaid credit ran out ("Insufficient balance. Top up at …", DeepSeek through OpenCode, Nov 2026). No reset comes: mark_limited skips the lane
+# for a day, like model_disabled, instead of the 30-min guess that retried it on every review. `ai-limits clear <lane>` after a top-up.
+BALANCE_RE='insufficient (balance|credit|funds)|out of credits'
+lane_balance() { [ "$(lane_how "$1")" = balance ]; }
+
+# State file per lane: line 1 = epoch until which the lane is skipped, line 2 = how we know (reported | guessed | balance | stalled | timeout | usage-snapshot), line 3 = the lane's own words.
 _own_until() { local f u; f="$(lane_key "$1")"; [ -f "$f" ] || { echo 0; return; }
   u="$(sed -n '1p' "$f" | tr -cd '0-9')"; [ -n "$u" ] || u=$(( $(mtime "$f") + COOLDOWN ))   # empty file = written by plugin ≤ 0.3.0
   echo "$u"; }
@@ -42,7 +47,9 @@ mark_limited() { local lane="$1" kind="${2:-limit}" until="" how why="" n; [ $# 
     limit) until="$("$_PY" "$_BIN/_limits.py" reset "$@" 2>/dev/null | sed -n '1p' | tr -cd '0-9')"
            why="$(cat "$@" 2>/dev/null | grep -Eio ".{0,80}($HARD_LIMIT_RE).{0,120}" | tail -1)"
            [ -n "$why" ] || why="$(cat "$@" 2>/dev/null | grep -Eio ".{0,80}($LIMIT_RE).{0,120}" | tail -1)"
-           if [ -n "$until" ]; then how=reported; else how=guessed; until=$(( n + COOLDOWN )); fi ;;
+           if [ -n "$until" ]; then how=reported
+           elif cat "$@" 2>/dev/null | grep -Eiq "$BALANCE_RE"; then how=balance; until=$(( n + 86400 ))   # an empty balance stays empty until a top-up
+           else how=guessed; until=$(( n + COOLDOWN )); fi ;;
     usage-snapshot) until="$(printf '%s' "${1:-}" | tr -cd '0-9')"; how="$kind"; why="Codex's own usage data shows a window at 100%"; [ -n "$until" ] || until=$(( n + COOLDOWN )) ;;
     *)     until=$(( n + STALL_COOLDOWN )); how="$kind" ;;
   esac
