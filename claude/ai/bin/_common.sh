@@ -150,8 +150,10 @@ free_models() { local m
   [ "$(git ${1:+-C "$1"} config --get ai-loop.freelane 2>/dev/null)" = off ] && return 0
   for m in $OPENCODE_FREE_MODELS; do recently_limited "$m" || printf '%s ' "$m"; done; }
 # cli_rejected <err> — the installed CLI refused the command line itself (a flag removed in an upgrade): every model would fail the same way,
-# so callers stop trying models and say so instead of skipping them as if they were down.
-cli_rejected() { grep -Eiq 'unrecognized (flag|option|argument)|unknown (flag|option)|unexpected argument' "$1" 2>/dev/null; }
+# so callers stop trying models and say so instead of skipping them as if they were down. A variant the model does not have counts too
+# (0.22.12): on 25 Nov 2026 GRUNT_VARIANT=xhigh failed every model with "Variant unavailable for opencode-go/deepseek-v4.1-flash: xhigh".
+# codex-review retries such a model without the variant first, so it never reaches this check with that message.
+cli_rejected() { grep -Eiq 'unrecognized (flag|option|argument)|unknown (flag|option)|unexpected argument|variant unavailable' "$1" 2>/dev/null; }
 # model_disabled <err> — the account has no access to this model (disabled in the OpenCode account, retired id): skip it for a day and say so,
 # instead of retrying it on every call (seen 1 and 3 Oct 2026: glm-5.3 "Model access is disabled", fledge-alpha "Model unavailable").
 model_disabled() { grep -Eiq 'model access is disabled|model unavailable|model not found|unknown model|no such model' "$1" 2>/dev/null; }
