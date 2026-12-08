@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Check (0.23.1): a job's Verify:, Base: and Integration: lines are pinned at its first start. Each case fails on 9d9984b.
-#   1 a later start refuses a handoff whose Verify: (or Integration:) line changed, naming the line; `ai-relay --repin` lets it start
-#   2 a session that changes the Verify: line gets its section blocked, naming the line, and nothing merges
+# Check (0.23.1): a job's header lines that could loosen the gate or widen the run (Verify, Base, Integration, Mode, On open findings,
+# Plan specs, Stop after, Decide) are pinned at its first start. Each case fails on 9d9984b.
+#   1 a later start refuses a handoff whose Verify:, Integration:, Stop after: or Decide: line changed, naming the line; `--repin` lets it start
+#   2 a session that changes Verify:, sets On open findings: continue or Plan specs: unattended, or removes Mode: job gets its section
+#     blocked, naming the line, and nothing merges; a later start of the handoff with no Mode: line refuses
 # Fake claude; no model call. Run: bash claude/ai/evals/relay-pin.sh  (exit 0 = pass)
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"; . "$(dirname "$0")/lib/relay.sh"
@@ -22,15 +24,27 @@ check "1) after ai-relay --repin the start runs again ($(sessions) sessions)" '[
 printf 'Integration: relay/other\n%s\n' "$(cat "$H")" > "$H"; AI_RELAY_IDLE=1 relay "$H"
 check '1) an Integration: line added later refuses the start too' '[ "$(sessions)" = 2 ] && grep -q "Integration: line changed" "$T/out"'
 
-# 2) a session edits the Verify: line and writes Merge-ready
-job
-cat > "$T/session.sh" <<'SH'
-. "$EVAL_T/helpers.sh"; commit_on feat/s1 built relay/j
-sed -i '' 's|^Verify: .*|Verify: true|' docs/tasks/j-handoff.md
-python3 -I "$BIN/_relay.py" set docs/tasks/j-handoff.md 1 Status=building "Merge-ready=$(git rev-parse feat/s1)"
+for v in 'Stop after:1' 'Decide:docs/decide.md'; do
+  job; AI_RELAY_IDLE=1 relay "$H"; printf '%s: %s\n%s\n' "${v%%:*}" "${v#*:}" "$(cat "$H")" > "$H"; AI_RELAY_IDLE=1 relay "$H"
+  check "1) a ${v%%:*}: line added later refuses the start ($(sessions) session(s))" '[ "$(sessions)" = 1 ] && grep -q "${v%%:*}: line changed" "$T/out"'
+done
+
+# 2) a session edits a pinned line and writes Merge-ready
+cat > "$T/edit-session" <<'SH'
+h=docs/tasks/j-handoff.md; . "$EVAL_T/helpers.sh"; commit_on feat/s1 built relay/j
+case "$(cat "$EVAL_T/edit")" in
+  verify) sed -i '' 's|^Verify: .*|Verify: true|' "$h" ;;
+  mode) sed -i '' '/^Mode: /d' "$h" ;;
+  *) { cat "$EVAL_T/edit"; cat "$h"; } > "$h.new"; mv "$h.new" "$h" ;;
+esac
+python3 -I "$BIN/_relay.py" set "$h" 1 Status=building "Merge-ready=$(git rev-parse feat/s1)"
 SH
-relay "$H"
-check "2) a session that changes the Verify: line has its section blocked, nothing merged ($(status_of 1): $(blocked_of 1 | cut -c1-60))" '[ "$(status_of 1)" = blocked ] && case "$(blocked_of 1)" in "the session changed the handoff'"'"'s Verify: line"*) true ;; *) false ;; esac && ! g rev-parse -q --verify $I^2 > /dev/null'
+for e in 'verify|Verify' 'On open findings: continue|On open findings' 'Plan specs: unattended|Plan specs' 'mode|Mode'; do
+  job; cp "$T/edit-session" "$T/session.sh"; printf '%s\n' "${e%%|*}" > "$T/edit"; relay "$H"
+  check "2) a session that edits the ${e#*|}: line has its section blocked, nothing merged ($(status_of 1): $(blocked_of 1 | cut -c1-60))" '[ "$(status_of 1)" = blocked ] && case "$(blocked_of 1)" in "the session changed the handoff'"'"'s ${e#*|}: line"*) true ;; *) false ;; esac && ! g rev-parse -q --verify $I^2 > /dev/null'
+done
+n0="$(wc -l < "$T/calls" | tr -d ' ')"; relay "$H"
+check "2) the handoff with no Mode: line then refuses to start as a spec run ($(wc -l < "$T/calls" | tr -d ' ') calls, $n0 before)" '[ "$(wc -l < "$T/calls" | tr -d " ")" = "$n0" ] && grep -q "Mode: line changed" "$T/out"'
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- last runner output:"; cat "$T/out"; }
 exit "$fail"

@@ -334,6 +334,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
   REPO="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "$h is not inside a git repo"; return 1; }
   REL="${h#$REPO/}"; NAME="$(basename "$REPO")"; SF="$RD/$NAME.state"; STOPF="$REPO/.relay-stop"
   JOB=""; [ "$(rp header "$h" Mode)" = job ] && JOB=1; job_reset   # nothing of an earlier job handoff leaks into this one
+  [ -z "$JOB" ] && job_unpinned "$h" && return 1   # a job never becomes a spec run behind the owner's back
   if [ "$DRY" != 1 ]; then lock_take "$NAME" || return 1; fi   # a dry run writes nothing: no lock folder either
   # The lock is decided once, here, and recorded. A handoff line can only turn it on: `Lock: off` never undoes job mode or
   # AI_RELAY_LOCK=1 (a session can edit the handoff). A lock recorded on by an earlier run of this handoff stays on.
@@ -432,35 +433,46 @@ integ_checked_out() { git -C "$REPO" worktree list --porcelain 2>/dev/null | awk
 jrefuse() { say "$NAME: job refused — $1"; nlog "$NAME" "$REL" - refused "$1"; return 1; }
 # jfatal <why>: a bookkeeping write failed, or something moved under the runner. The run stops; what was written stays for the next start.
 jfatal() { JFATAL="$1"; say "$NAME: $1 — the run stops"; nlog "$NAME" "$REL" - stopped "$1"; return 1; }
-# Pinned header lines (0.23.1): a session can edit the handoff, so the first start of a job records Verify, Base and Integration in the
-# runner's state, and every later start refuses a handoff whose lines differ. Only the owner changes them: `ai-relay --repin <handoff>`.
-PINS="Verify Base Integration"
-job_hval() {  # job_hval <handoff> Verify|Base|Integration: the value in force, defaults included
-  local v; v="$(rp header "$1" "$2")"
-  case "$2" in Base) v="${v:-main}" ;; Integration) v="${v:-relay/$JOBN}" ;; esac; printf '%s\n' "$v"; }
-job_pin() {  # job_pin <handoff>: record the three lines at the first start; refuse a later start when one differs
+# Pinned header lines (0.23.1): a session can edit the handoff, so the first start of a job records every header line that could loosen
+# the gate or widen the run (Verify, Base, Integration, Mode, On open findings, Plan specs, Stop after, Decide) in the runner's state, as
+# the runner reads them (defaults filled in, keywords normalised). A later start refuses a handoff whose lines differ, and a session that
+# changes one gets its section blocked. Only the owner changes them: `ai-relay --repin <handoff>`. (Lock: is pinned on its own, 4.4.)
+PINS="Verify Base Integration Mode OnOpen PlanSpecs StopAfter Decide"
+pin_line() { case "$1" in OnOpen) echo "On open findings" ;; PlanSpecs) echo "Plan specs" ;; StopAfter) echo "Stop after" ;; *) echo "$1" ;; esac; }
+job_hval() {  # job_hval <handoff> <pin>: the value the runner acts on; "none" when the line is absent and has no default
+  local v; v="$(rp header "$1" "$(pin_line "$2")")"
+  case "$2" in
+    Base) v="${v:-main}" ;; Integration) v="${v:-relay/$JOBN}" ;; Mode) v="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" ;;
+    OnOpen) case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in continue*) v=continue ;; stop*) v=stop ;; *) v="" ;; esac ;;
+    PlanSpecs) case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in unattended*) v=unattended ;; *) v="" ;; esac ;;
+    StopAfter) v="$(printf '%s' "$v" | sed -n 's/[^0-9]*\([0-9][0-9]*\).*/\1/p')" ;;
+  esac; printf '%s\n' "${v:-none}"; }
+job_pin() {  # job_pin <handoff>: record the lines at the first start; refuse a later start when one differs. Keeps the values in PIN_<pin>
   local k v r
   for k in $PINS; do v="$(job_hval "$1" "$k")"; r="$(rp state "$SF" get "pin:$k:$REL")"
-    if [ -z "$r" ]; then [ "$DRY" = 1 ] || rp state "$SF" set "pin:$k:$REL=$v" || { jrefuse "could not record the $k: line in $SF"; return 1; }
+    if [ -z "$r" ]; then [ "$DRY" = 1 ] || rp state "$SF" set "pin:$k:$REL=$v" || { jrefuse "could not record the $(pin_line "$k"): line in $SF"; return 1; }
     elif [ "$r" != "$v" ]; then
-      jrefuse "the handoff's $k: line changed since the job's first start (recorded \"$r\", now \"$v\"). If you changed it, run: ai-relay --repin $1"; return 1; fi
-  done; }
-job_pins_changed() {  # job_pins_changed <handoff>: prints which line a session changed (against the values this run uses)
-  local k v; for k in $PINS; do v="$(job_hval "$1" "$k")"
-    case "$k" in Verify) [ "$v" = "$VERIFY" ] ;; Base) [ "$v" = "$JBASE" ] ;; Integration) [ "$v" = "$INTEG" ] ;; esac \
-      || { echo "the session changed the handoff's $k: line (the runner keeps \"$(case "$k" in Verify) echo "$VERIFY" ;; Base) echo "$JBASE" ;; *) echo "$INTEG" ;; esac)\")"; return 0; }
+      jrefuse "the handoff's $(pin_line "$k"): line changed since the job's first start (recorded \"$r\", now \"$v\"). If you changed it, run: ai-relay --repin $1"; return 1; fi
+    eval "PIN_$k=\$v"; done; }
+job_pins_changed() {  # job_pins_changed <handoff>: prints which pinned line a session changed (against the values this run uses)
+  local k v p; for k in $PINS; do v="$(job_hval "$1" "$k")"; eval "p=\${PIN_$k-}"
+    [ "$v" = "$p" ] || { echo "the session changed the handoff's $(pin_line "$k"): line (the runner keeps \"$p\")"; return 0; }
   done; return 1; }
+job_unpinned() {  # job_unpinned <handoff>: a start in spec mode of a handoff that was pinned as a job (a session removed Mode: job)
+  local r; r="$(rp state "$SF" get "pin:Mode:$REL")"; [ -n "$r" ] && [ "$r" != "$(job_hval "$1" Mode)" ] || return 1
+  say "$NAME: refused — the handoff's Mode: line changed since the job's first start (recorded \"$r\"). If you changed it, run: ai-relay --repin $1"
+  nlog "$NAME" "$REL" - refused "Mode: line changed"; return 0; }
 repin() {  # repin <handoff>: forget the pinned lines; the next start records the handoff's current ones
   local h r n k; [ -f "${1:-}" ] || { say "--repin: name a job handoff file"; return 64; }
   h="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; r="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "--repin: $h is not in a git repo"; return 66; }
   n="$(basename "$r")"; for k in $PINS; do rp state "$RD/$n.state" set "pin:$k:${h#$r/}=" || { say "--repin: could not write $RD/$n.state"; return 1; }; done
-  say "--repin: the next start of ${h#$r/} records its Verify:, Base: and Integration: lines as they are then"; }
+  say "--repin: the next start of ${h#$r/} records its pinned header lines as they are then"; }
 job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, crash recovery, gates left over from a crash
   local h="$1" n st mr mg c strays list pend pn pm ok w; local -a not
   JOBN="$(basename "$h" .md)"; JOBN="${JOBN%-handoff}"
   VERIFY="$(job_hval "$h" Verify)"; JBASE="$(job_hval "$h" Base)"; INTEG="$(job_hval "$h" Integration)"
-  ON_OPEN="${AI_RELAY_ON_OPEN:-stop}"; case "$(rp header "$h" 'On open findings' | tr '[:upper:]' '[:lower:]')" in continue*) ON_OPEN=continue ;; stop*) ON_OPEN=stop ;; esac
-  PLAN=""; case "$(rp header "$h" 'Plan specs' | tr '[:upper:]' '[:lower:]')" in unattended*) PLAN=1 ;; esac
+  ON_OPEN="${AI_RELAY_ON_OPEN:-stop}"; case "$(job_hval "$h" OnOpen)" in continue) ON_OPEN=continue ;; stop) ON_OPEN=stop ;; esac
+  PLAN=""; [ "$(job_hval "$h" PlanSpecs)" = unattended ] && PLAN=1
   OPENF="$(dirname "$h")/$JOBN-open.md"; RCPT_JOB=(--accept-base "$JBASE" --build-base "$INTEG")
   [ -n "$VERIFY" ] || { jrefuse "no Verify: line (the merge gate needs the full check command)"; return 1; }
   job_pin "$h" || return 1
