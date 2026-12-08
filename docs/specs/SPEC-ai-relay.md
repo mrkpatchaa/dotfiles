@@ -51,6 +51,8 @@ Header lines of a job handoff (each one optional except `Mode`):
 | `Lock: on` / `Lock: off` | the lock (section 4.4) | on in job mode, off in spec mode. A handoff line can only turn it on: `Lock: off` is ignored in job mode and under `AI_RELAY_LOCK=1`, and a lock recorded on stays on (build decision, 8 Dec 2026) |
 | `On open findings: continue` | section 4.3 | `stop` |
 
+`Verify:`, `Base:`, `Integration:`, `Mode:`, `On open findings:`, `Plan specs:`, `Stop after:` and `Decide:` are pinned (0.23.1): the first start records them, as the runner reads them, in the runner's state file. A handoff pinned as a job never starts as a spec run. A later start whose handoff differs refuses and names the line, and a session that changes one gets its section blocked. The owner changes them by editing the line and running `ai-relay --repin <handoff>`.
+
 Each section of a job handoff can add `Depends on: <n>, <n>`. With no such line, a section depends on every section before it.
 
 **Integration branch checks**, by the runner before the first session:

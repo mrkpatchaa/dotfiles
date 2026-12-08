@@ -8,6 +8,7 @@
 #   ai-relay --stop [repo] [--now]   stop the run in that repo at the next session boundary (--now: stop the running session too)
 #   ai-relay --smoke          check what headless runs can do on this machine (run it once, before the first run)
 #   ai-relay --report [N]     the last N lines of the relay log (default 20)
+#   ai-relay --repin <handoff>   job mode: forget the pinned Verify:, Base: and Integration: lines (you changed them on purpose)
 #   ai-relay --receipts [--days N] [--backfill]   accepted / rejected spec runs and the cost per accepted spec (default 30 days)
 #   ai-relay --audit <repo> <folder>… [--dry-run]   /ai:test-audit Stages 1–2 per folder, one fresh session each; AI_RELAY_AUDIT_EFFORT=medium
 # Options: --parallel 2   handoffs of different repos side by side (default 1, at most 2)   --max-specs N  sessions per handoff (20)
@@ -24,7 +25,7 @@
 #   AI_RELAY_BG_WAIT=0        ms; above 0 sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS, and the loop may run the implementer in the background
 #   AI_RELAY_RECEIPTS=~/devs/.ai-relay/receipts   AI_RELAY_REPOS=~/devs (--backfill)   AI_RELAY_JOB_PENDING_DAYS=30
 # Every stage rule lives in skills/loop/SKILL.md: each session is `claude -p "/ai:loop <handoff> unattended[ job]"`.
-# State: $STATE_DIR/relay.log, outputs in $STATE_DIR/relay/, per repo $STATE_DIR/relay/<repo>.state (pause, counters, run id).
+# State: $STATE_DIR/relay.log, outputs in $STATE_DIR/relay/, per repo $STATE_DIR/relay/<repo>.state (pause, counters, run id, pinned job lines).
 set -u
 . "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 RD="$STATE_DIR/relay"; LOG="$STATE_DIR/relay.log"; SELF="$_BIN/ai-relay"
@@ -332,7 +333,8 @@ run_handoff() {  # run_handoff <absolute handoff path>
   local h="$1" t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 done_n=0 progress hb why="" key prompt rc_ref
   REPO="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "$h is not inside a git repo"; return 1; }
   REL="${h#$REPO/}"; NAME="$(basename "$REPO")"; SF="$RD/$NAME.state"; STOPF="$REPO/.relay-stop"
-  JOB=""; [ "$(rp header "$h" Mode)" = job ] && JOB=1; job_reset   # nothing of an earlier job handoff leaks into this one
+  JOB=""; [ "$(job_hval "$h" Mode)" = job ] && JOB=1; job_reset   # nothing of an earlier job handoff leaks into this one
+  [ -z "$JOB" ] && job_unpinned "$h" && return 1   # a job never becomes a spec run behind the owner's back
   if [ "$DRY" != 1 ]; then lock_take "$NAME" || return 1; fi   # a dry run writes nothing: no lock folder either
   # The lock is decided once, here, and recorded. A handoff line can only turn it on: `Lock: off` never undoes job mode or
   # AI_RELAY_LOCK=1 (a session can edit the handoff). A lock recorded on by an earlier run of this handoff stays on.
@@ -382,6 +384,9 @@ run_handoff() {  # run_handoff <absolute handoff path>
       nlog "$NAME" "$REL" "$n" stopped "remote changed during a locked session: ${rc_ref:-?}"
       rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=stopped; break; fi
     if [ -n "$JOB" ]; then job_forged "$h" "$JSHIP0"; job_keep_blocked "$h" "$BLK0"
+      if rc_ref="$(job_pins_changed "$h")"; then rp set "$h" "$at" "Status=blocked" "Blocked=$rc_ref" || jfatal "could not write Blocked: in section $at"
+        say "$NAME: section $at blocked — $rc_ref; the job stops"; nlog "$NAME" "$REL" "$at" gate-refused "$rc_ref"
+        rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=blocked; break; fi
       if rc_ref="$(integ_moved)"; then rp set "$h" "$at" "Status=blocked" "Blocked=gate 1: $rc_ref" || jfatal "could not write Blocked: in section $at"; say "$NAME: section $at blocked — $rc_ref; the job stops"
         nlog "$NAME" "$REL" "$at" gate-refused "$rc_ref"; rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=blocked; break; fi
       [ -n "$JFATAL" ] || [ "$STOPPED" = stop-now ] || job_after "$h" "$at"   # a Merge-ready written before a limit goes to the gate, not to a new session
@@ -428,14 +433,66 @@ integ_checked_out() { git -C "$REPO" worktree list --porcelain 2>/dev/null | awk
 jrefuse() { say "$NAME: job refused — $1"; nlog "$NAME" "$REL" - refused "$1"; return 1; }
 # jfatal <why>: a bookkeeping write failed, or something moved under the runner. The run stops; what was written stays for the next start.
 jfatal() { JFATAL="$1"; say "$NAME: $1 — the run stops"; nlog "$NAME" "$REL" - stopped "$1"; return 1; }
+# Pinned header lines (0.23.1): a session can edit the handoff, so the first start of a job records every header line that could loosen
+# the gate or widen the run (Verify, Base, Integration, Mode, On open findings, Plan specs, Stop after, Decide) in the runner's state, as
+# the runner reads them (defaults filled in, keywords normalised). A later start refuses a handoff whose lines differ, and a session that
+# changes one gets its section blocked. Only the owner changes them: `ai-relay --repin <handoff>`. (Lock: is pinned on its own, 4.4.)
+PINS="Verify Base Integration Mode OnOpen PlanSpecs StopAfter Decide"
+pin_line() { case "$1" in OnOpen) echo "On open findings" ;; PlanSpecs) echo "Plan specs" ;; StopAfter) echo "Stop after" ;; *) echo "$1" ;; esac; }
+job_hval() {  # job_hval <handoff> <pin>: the value the runner acts on; empty when the line is absent and has no default
+  local v; v="$(rp header "$1" "$(pin_line "$2")")"
+  case "$2" in
+    Base) v="${v:-main}" ;; Integration) v="${v:-relay/$JOBN}" ;; Mode) v="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" ;;
+    OnOpen) case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in continue*) v=continue ;; stop*) v=stop ;; *) v="" ;; esac ;;
+    PlanSpecs) case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in unattended*) v=unattended ;; *) v="" ;; esac ;;
+    StopAfter) v="$(printf '%s' "$v" | sed -n 's/[^0-9]*\([0-9][0-9]*\).*/\1/p')" ;;
+  esac; printf '%s\n' "$v"; }
+job_pin() {  # job_pin <handoff>: record the lines at the first start; refuse a later start when one differs. Keeps the values in PIN_<pin>
+  # A record is "=" + the value, so an absent line ("=") never reads as a missing record or as any real value. All records are written in
+  # one state write. A handoff with some records but not all (a crash in an older runner) refuses: the gaps are never filled silently.
+  local k v r have="" miss=""; local -a w=()
+  for k in $PINS; do v="$(job_hval "$1" "$k")"; r="$(rp state "$SF" get "pin:$k:$REL")"
+    if [ -z "$r" ]; then miss="$miss $(pin_line "$k"):"; w+=("pin:$k:$REL==$v")
+    elif [ "$r" != "=$v" ]; then
+      jrefuse "the handoff's $(pin_line "$k"): line changed since the job's first start (recorded \"${r#=}\", now \"$v\"). If you changed it, run: ai-relay --repin $1"; return 1
+    else have=1; fi
+    eval "PIN_$k=\$v"; done
+  [ -z "$miss" ] && return 0
+  [ -z "$have" ] || { jrefuse "the pinned lines of this job are incomplete (no record for$miss). Check the handoff's header lines, then run: ai-relay --repin $1"; return 1; }
+  [ "$DRY" = 1 ] || rp state "$SF" set "${w[@]}" || { jrefuse "could not record the pinned header lines in $SF"; return 1; }; }
+job_pins_changed() {  # job_pins_changed <handoff>: prints which pinned line a session changed (against the values this run uses)
+  local k v p; for k in $PINS; do v="$(job_hval "$1" "$k")"; eval "p=\${PIN_$k-}"
+    [ "$v" = "$p" ] || { echo "the session changed the handoff's $(pin_line "$k"): line (the runner keeps \"$p\")"; return 0; }
+  done; return 1; }
+job_unpinned() {  # job_unpinned <handoff>: a start in spec mode of a handoff that was pinned as a job (a session removed Mode: job)
+  local r k any=""; r="$(rp state "$SF" get "pin:Mode:$REL")"
+  if [ -z "$r" ]; then for k in $PINS; do [ -n "$(rp state "$SF" get "pin:$k:$REL")" ] && any=1 && break; done
+    [ -n "$any" ] || return 1
+    say "$NAME: refused — the handoff has pinned job lines but no Mode: record (an incomplete pin set). Check its header lines, then run: ai-relay --repin $1"
+    nlog "$NAME" "$REL" - refused "incomplete pin set"; return 0; fi
+  [ "$r" != "=$(job_hval "$1" Mode)" ] || return 1
+  say "$NAME: refused — the handoff's Mode: line changed since the job's first start (recorded \"${r#=}\"). If you changed it, run: ai-relay --repin $1"
+  nlog "$NAME" "$REL" - refused "Mode: line changed"; return 0; }
+repin() {  # repin <handoff>: forget the pinned lines; the next start records the handoff's current ones. Under the repo lock (a runner
+  # writes the same state file), and in one state write.
+  local h r n k rc=0; local -a a=(); [ -f "${1:-}" ] || { say "--repin: name a job handoff file"; return 64; }
+  h="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; r="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "--repin: $h is not in a git repo"; return 66; }
+  n="$(basename "$r")"; NAME="$n"; REL="${h#$r/}"
+  lock_take "$n" || { say "--repin: not done — stop the run in $r first (ai-relay --stop $r), then repin"; return 75; }
+  trap 'lock_release "$n"; exit 143' INT TERM HUP
+  for k in $PINS; do a+=("pin:$k:$REL="); done
+  if rp state "$RD/$n.state" set "${a[@]}"; then say "--repin: the next start of $REL records its pinned header lines as they are then"
+  else say "--repin: could not write $RD/$n.state"; rc=1; fi
+  lock_release "$n"; trap - INT TERM HUP; return "$rc"; }
 job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, crash recovery, gates left over from a crash
   local h="$1" n st mr mg c strays list pend pn pm ok w; local -a not
   JOBN="$(basename "$h" .md)"; JOBN="${JOBN%-handoff}"
-  VERIFY="$(rp header "$h" Verify)"; JBASE="$(rp header "$h" Base)"; JBASE="${JBASE:-main}"; INTEG="$(rp header "$h" Integration)"; INTEG="${INTEG:-relay/$JOBN}"
-  ON_OPEN="${AI_RELAY_ON_OPEN:-stop}"; case "$(rp header "$h" 'On open findings' | tr '[:upper:]' '[:lower:]')" in continue*) ON_OPEN=continue ;; stop*) ON_OPEN=stop ;; esac
-  PLAN=""; case "$(rp header "$h" 'Plan specs' | tr '[:upper:]' '[:lower:]')" in unattended*) PLAN=1 ;; esac
+  VERIFY="$(job_hval "$h" Verify)"; JBASE="$(job_hval "$h" Base)"; INTEG="$(job_hval "$h" Integration)"
+  ON_OPEN="${AI_RELAY_ON_OPEN:-stop}"; case "$(job_hval "$h" OnOpen)" in continue) ON_OPEN=continue ;; stop) ON_OPEN=stop ;; esac
+  PLAN=""; [ "$(job_hval "$h" PlanSpecs)" = unattended ] && PLAN=1
   OPENF="$(dirname "$h")/$JOBN-open.md"; RCPT_JOB=(--accept-base "$JBASE" --build-base "$INTEG")
   [ -n "$VERIFY" ] || { jrefuse "no Verify: line (the merge gate needs the full check command)"; return 1; }
+  job_pin "$h" || return 1
   case "$INTEG" in "$JBASE"|main|master|develop|production) jrefuse "Integration: $INTEG must differ from Base ($JBASE) and must not be main, master, develop or production"; return 1 ;; esac
   git -C "$REPO" rev-parse --verify -q "refs/heads/$JBASE" > /dev/null || { jrefuse "Base: $JBASE is not a branch in $REPO"; return 1; }
   git -C "$REPO" rev-parse --abbrev-ref -q "$INTEG@{upstream}" > /dev/null 2>&1 && { jrefuse "$INTEG has an upstream: an integration branch is never pushed"; return 1; }
@@ -608,6 +665,7 @@ job_report() {  # the final report (4.4): a last session writes it; when that fa
   reap_session "$LAST_SPID"
   [ -n "$LOCK_ON" ] && w="$(remote_changed)" && notes="a remote changed during the report session under the lock (${w:-?})"
   w="$(integ_moved)" && notes="${notes:+$notes; }the report session moved the integration branch: $w"
+  w="$(job_pins_changed "$1")" && notes="${notes:+$notes; }the report session changed a pinned line: ${w#the session changed }"
   job_forged "$1" "$JSHIP0"; job_keep_blocked "$1" "$BLK0"
   if [ -s "$f" ] && [ "$(mtime "$f")" -ge "$t0" ]; then nlog "$NAME" "$REL" - report "$f"
   else rp report "$1" "$f"; say "$NAME: the report session wrote nothing — ai-relay wrote a short report: $f"; nlog "$NAME" "$REL" - report "written by ai-relay: $f"; fi
@@ -670,7 +728,7 @@ stop_cmd() { local r="." now_=""; for a in "$@"; do case "$a" in --now) now_=now
   printf '%s\n' "${now_:-boundary}" > "$r/.relay-stop"
   say "asked the run in $r to stop $([ -n "$now_" ] && echo 'now (the running session too)' || echo 'at the next session boundary')"; }
 
-case "${1:-}" in -h|--help|"") sed -n '2,29p' "$0" >&2; exit 64 ;; --stop) shift; stop_cmd "$@"; exit $? ;; esac
+case "${1:-}" in -h|--help|"") sed -n '2,28p' "$0" >&2; exit 64 ;; --stop) shift; stop_cmd "$@"; exit $? ;; esac
 for a in "$@"; do [ "$a" = --dry-run ] && DRY=1; done
 [ "$DRY" = 1 ] || migrate
 mkdir -p "$RD"; EMPTYD="$(mktemp -d)"; trap 'rm -rf "$EMPTYD"' EXIT; creds_capture   # at runner start, before any session can touch the global config
@@ -678,6 +736,7 @@ case "${1:-}" in --smoke) smoke; exit $? ;; --audit) shift; audit "$@"; exit $? 
   --receipts) shift; days=30; bf=0; while [ $# -gt 0 ]; do case "$1" in --days) days="${2:-30}"; shift 2 ;; --backfill) bf=1; shift ;; *) shift ;; esac; done
     [ "$bf" = 1 ] && "$_PY" "$_BIN/_receipts.py" backfill "$RCPT" "$LOG" "$RD" "${AI_RELAY_REPOS:-$HOME/devs}"
     "$_PY" "$_BIN/_receipts.py" report "$RCPT" --days "$days"; exit $? ;;
+  --repin) shift; repin "$@"; exit $? ;;
   --report) tail -n "${2:-20}" "$LOG" 2>/dev/null | column -t -s "$TAB" 2>/dev/null || tail -n "${2:-20}" "$LOG"; exit 0 ;;
   --_group) shift; trap on_signal INT TERM HUP; rc=0; for h in "$@"; do run_handoff "$h" || rc=1; [ -n "$STOP_RUN" ] && break; done; exit "$rc" ;;
 esac
