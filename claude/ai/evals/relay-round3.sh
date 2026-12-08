@@ -5,7 +5,7 @@
 #   R3-3 a failed handoff write keeps the pending record (the restart records the merge); a failed pending write moves nothing
 #   R3-4 an integration branch reset to before a shipped section's merge refuses the start
 #   R3-5 a Go run that ran no test (`[no tests to run]` on an `ok` line) fails gate 4
-#   R3-6 lock check 4 covers Verify and the report session; the report session is checked for a moved integration branch
+#   R3-6 lock check 4 covers Verify and the report session; Verify and the report session are checked for a moved integration branch
 #   R3-7 two starters on one stale lock: one runs; a runner never removes a lock that is not its own
 # Fake claude, codex and (R3-7) ps; no model call. Run: bash claude/ai/evals/relay-round3.sh  (exit 0 = pass)
 set -uo pipefail
@@ -48,6 +48,7 @@ case "$(cat VMODE 2>/dev/null)" in
   gonone) printf '?   \texample.com/m/cmd\t[no test files]\nok  \texample.com/m/lib\t0.012s [no tests to run]\n' ;;
   rotasks) chmod a-w "$EVAL_T/repo/docs/tasks"; echo "Tests  3 passed (3)" ;;
   rostate) chmod a-w "$XDG_STATE_HOME/ai-loop/relay"; echo "Tests  3 passed (3)" ;;
+  moveinteg) git update-ref refs/heads/relay/j "$(git commit-tree HEAD^{tree} -p HEAD -m moved)"; echo "Tests  3 passed (3)" ;;
   push) git config remote.origin.pushurl "file://$EVAL_T/leak.git"; git push -q origin HEAD:refs/heads/leak > /dev/null 2>&1; echo "Tests  3 passed (3)" ;;
   *) echo "Tests  3 passed (3)" ;;
 esac
@@ -106,6 +107,9 @@ check "R3-4: a rewound integration branch refuses the start ($(status_of 2))" '[
 # R3-5: go test with a mistyped -run
 job 1; echo gonone > "$T/verify-mode"; relay "$H"
 check "R3-5: a go run with [no tests to run] fails gate 4 ($(blocked_of 1 | cut -c1-40))" '[ "$(status_of 1)" = blocked ] && case "$(blocked_of 1)" in "gate 4: Verify ran zero tests"*) true ;; *) false ;; esac'
+
+job 2 'On open findings: continue'; echo moveinteg > "$T/verify-mode"; relay "$H"
+check "R3-6: a Verify that moves the integration branch stops the run ($(status_of 1): $(blocked_of 1 | cut -c1-50); $(builds) build session(s))" '[ "$(status_of 1)" = blocked ] && case "$(blocked_of 1)" in "gate 4: Verify moved the integration branch"*) true ;; *) false ;; esac && [ "$(builds)" = 1 ]'
 
 # R3-6: lock check 4 around Verify and the report session
 job 1; git init -q --bare "$T/origin.git"; git init -q --bare "$T/leak.git"; g remote add origin "file://$T/origin.git"; echo push > "$T/verify-mode"

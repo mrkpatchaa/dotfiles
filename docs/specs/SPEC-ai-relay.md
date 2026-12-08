@@ -132,14 +132,14 @@ This applies to the weekly floor and to `--stop --now`.
 
 - The runner starts each session in its own process group, and exports `AI_RELAY_RUN=<run id>`.
 - `ai-bg start` records `AI_RELAY_RUN` with each job it starts. `ai-bg stop --run <id>` (new) stops those jobs and their process groups. A job counts while its process group lives, also when its first process has exited.
-- To stop a session, the runner sends `TERM` to the group and runs `ai-bg stop --run <id>`. After 30 seconds it sends `KILL`. It waits until no process of the group or of those jobs is left, and only then releases the lock.
+- To stop a session, the runner sends `TERM` to the group and runs `ai-bg stop --run <id>`. After 30 seconds it sends `KILL`. It waits until no process of the group or of those jobs is left, and only then releases the lock. After every session that ends on its own, with or without the lock, the runner stops what is left of its group and of its run's `ai-bg` jobs the same way, so nothing of one session runs beside the next (review round 3; a resumed session starts its review again).
 - The next session reconciles the worktree first (section 4.2).
 
 ### 4.6 Locks and state
 
 - The repo lock is a folder `lock-<repo>` with a file `pid` (the runner's PID and start time).
 - When the lock exists, the runner reads `pid`. If that process is gone, or its start time differs, the lock is stale: the runner logs it, removes it and takes it. Otherwise the start refuses, as today.
-- The runner replaces a stale lock under a short mutex folder `lock-<repo>.take` and reads `pid` again there, so two starters on one stale lock never both run. A mutex older than 60 seconds belongs to a starter that died and is removed. A runner removes only a lock whose `pid` holds its own PID and start time.
+- The runner replaces a stale lock under a short mutex folder `lock-<repo>.take` and reads `pid` again there, so two starters on one stale lock never both run. A mutex left by a starter that died makes the next start refuse and name the folder to delete (fail closed). A runner removes only a lock whose `pid` holds its own PID and start time.
 - The lock folder also holds the run id and the process group of the running session or Verify. A runner that takes over a stale lock stops that group (unless the machine restarted since) and that run's `ai-bg` jobs before its first session.
 - The state file `$STATE_DIR/relay/<repo>.state` holds `pause_until`, the per-section counters and the run id. The runner writes it to a temporary file and renames it, so a crash never leaves half a file.
 
@@ -187,7 +187,7 @@ Then the runner commits the merge, moves the integration branch to it, and write
 
 A blocked section is never gated, whatever `Merge-ready:` line it has. When a session gives a blocked section another status, the runner sets it back. Only the owner reopens a section: between runs, they edit its `Status:` line back to `approved` and remove its `Blocked:` line.
 
-In check 4, a line that says no test ran (`[no tests to run]`, `no test files`, `0 tests` and the like) never counts as a line that shows tests ran. Under the lock, `Verify:` gets the session's remote check: a change blocks the section with `Blocked: gate 4: a remote changed during Verify under the lock` and stops the run.
+In check 4, a line that says no test ran (`[no tests to run]`, `no test files`, `0 tests` and the like) never counts as a line that shows tests ran. Under the lock, `Verify:` gets the session's remote check: a change blocks the section with `Blocked: gate 4: a remote changed during Verify under the lock` and stops the run. A Verify that moves the integration branch blocks the section and stops the run too.
 
 **Crash recovery.** On start, for each section with `Merge-ready:` but no `Merged:`, the runner checks whether `<commit>` is already in the integration branch. If so, it records the merge commit and `Status: shipped`. If not, it runs the gate again. The runner writes a pending record before it moves the integration branch and does not move it when that write fails. It clears the record only after its own merge record and the handoff line are both written. A failed write stops the run and keeps the record, so the next start completes the merge. At start, every merge the runner recorded must still be in the integration branch. A branch reset to an older tip refuses the start.
 
