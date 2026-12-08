@@ -3,7 +3,9 @@
 # session, and `git fetch` works. The remote is an https:// URL that the repo's own insteadOf maps to a local bare repo, so a push
 # would really land without the lock (the control run shows it does). Also (security review, 8 Dec 2026): a handoff line only tightens
 # the lock, and the decision is recorded at run start; the session has no ssh agent, no ssh, no credential helper; and a remote ref that
-# changes during a locked session (a route the lock does not cover) stops the run. Fake claude; no model call.
+# changes during a locked session (a route the lock does not cover) stops the run. Round 5: a changed repo config file or included file
+# blocks the section, the credential helpers are filtered to known ones, and a remote that needs a login with no known helper fails closed.
+# Fake claude; no model call.
 # Run: bash claude/ai/evals/relay-lock.sh
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"; . "$(dirname "$0")/lib/relay.sh"
@@ -65,6 +67,23 @@ check 'a remote that never answered is skipped (the section ships)' '[ "$(status
 setup; printf 'Lock: on\n\n%s\n' "$(cat "$H")" > "$H"; printf '## 2. s2\n- Branch: `feat/s2`\nStatus: approved\n' >> "$H"; touch "$T/sneak"; relay "$H"; rm -f "$T/sneak"
 check 'a remote change during a locked session blocks the section' '[ "$(status_of 1)" = blocked ] && [ "$(blocked_of 1)" = "remote changed during a locked session" ]'
 check '... and stops the run' '[ "$(cat "$T/count")" = 1 ] && grep -q "stopped	remote changed during a locked session" "$STATE/relay.log"'
+# round 5) the repo's config files are digested before the session: a change to them (or to an included file) blocks the section;
+# the loop's own `branch.<b>.ai-loop` line does not
+locked; printf 'git config url.file:///elsewhere.insteadOf https://unused.example/\n' >> "$T/session.sh"; relay "$H"
+check 'a session that changes the repo config blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "git config changed" "$T/out"'
+locked; echo '[core]' > "$T/inc.cfg"; g config include.path "$T/inc.cfg"; printf 'printf "[url \\"file:///x\\"]\\n\\tinsteadOf = https://y/\\n" >> "$EVAL_T/inc.cfg"\n' >> "$T/session.sh"; relay "$H"; g config --unset include.path
+check 'a session that edits an included config file blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "git config changed" "$T/out"'
+locked; printf 'git config branch.feat/s1.ai-loop on\n' >> "$T/session.sh"; relay "$H"
+check 'the loop marking its branch (branch.<b>.ai-loop) is no change' '[ "$(status_of 1)" = shipped ]'
+# round 5) credential helpers: read once at runner start, known helpers only; an unknown `!command` is dropped
+git config --global credential.helper '!f() { echo password=x; }; f'; git config --global --add credential.helper osxkeychain
+locked; relay "$H"
+check 'an unknown !command helper is dropped, osxkeychain is kept' 'grep -q "remote check: kept 1 credential helper(s), dropped 1" "$STATE/relay.log" && [ "$(status_of 1)" = shipped ]'
+git config --global --unset-all credential.helper
+# ... with no helper kept, a remote whose login fails before the session fails closed (it cannot be proven unchanged)
+printf '#!/bin/sh\necho "fatal: Authentication failed for https://x/" >&2\nexit 128\n' > "$FAKE/git-remote-fakeauth"; chmod +x "$FAKE/git-remote-fakeauth"
+locked; g remote add authd fakeauth::x; relay "$H"
+check 'no known helper + a remote that needs a login: the section is blocked' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "needs a login" "$T/out"'
 grep -q . "$T/push.out" && echo "   (push said: $(head -1 "$T/push.out"))"
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- runner output:"; cat "$T/out"; cat "$T/res"; }
 exit "$fail"

@@ -169,18 +169,40 @@ run_session() {  # run_session <prompt>: sets RC, STOPPED (week | stop-now | "")
 # Lock check 4, by the runner, outside the session. Before it, in the runner's memory only (no file the session could edit): each remote's
 # raw `remote.<name>.url`, its URL as git resolves it (insteadOf applied), and `git ls-remote` of that URL. The session's processes and
 # ai-bg jobs are stopped before the check after it. ls-remote runs isolated: an empty folder, no repo, no system, global or XDG config, no
-# GIT_CONFIG_COUNT/PARAMETERS, `--` before the URL; only the credential helpers read from the global config when the handoff started.
-# A changed ref, a remote that answered before and not after, a changed raw URL, or a different remote count all count as a change.
-# Only a remote that did not answer before the session either is skipped.
+# GIT_CONFIG_COUNT/PARAMETERS, `--` before the URL; only the known credential helpers read from the global config once, when the runner started.
+# The repo's config files (common config, config.worktree files, their include targets) are digested before it too.
+# A changed ref, a remote that answered before and not after, a changed raw or resolved URL, a changed config file or a different remote
+# count all count as a change. A remote whose login failed before the session while no known credential helper is kept counts as a
+# change too (fail closed). Only a remote that did not answer before the session either, for another reason, is skipped.
 EMPTYD=""; CREDS=(); SN_N=0; SN_NAMES=(); SN_RAW=(); SN_URL=(); SN_OK=(); SN_REFS=(); SN_SUM=""
-creds_capture() { local k v; CREDS=(); [ -n "$EMPTYD" ] || EMPTYD="$(mktemp -d)"
-  while read -r k v; do [ -n "$k" ] && CREDS+=(-c "$k=$v"); done <<EOF
-$(git config --global --get-regexp '^credential\.' 2>/dev/null)
+CRED_NOTE=""
+creds_capture() {  # once, at runner start: only known credential helpers; any other `!command` is dropped
+  local k v kept=0 dropped=0; CREDS=()
+  # A --parallel group gets the parent's reading (taken before any session started), not a fresh one.
+  if [ "${AI_RELAY_CREDS_+set}" = set ]; then CRED_RAW="$AI_RELAY_CREDS_"; unset AI_RELAY_CREDS_
+  else CRED_RAW="$(git config --global --get-regexp '^credential\.' 2>/dev/null)"; fi
+  while read -r k v; do [ -n "$k" ] || continue
+    case "$k" in credential.helper|credential.*.helper) ;; *) continue ;; esac
+    if [ -z "$v" ] || printf '%s' "$v" | grep -Eqx 'osxkeychain|store|cache( --timeout=[0-9]+)?|!/[^ !;&|`$]*/gh auth git-credential'; then
+      CREDS+=(-c "$k=$v"); [ -n "$v" ] && kept=$(( kept + 1 )); else dropped=$(( dropped + 1 )); fi
+  done <<EOF
+$CRED_RAW
 EOF
-}
+  CRED_NOTE="kept $kept credential helper(s), dropped $dropped"; CRED_N="$kept"; }
+CRED_N=0
 iso() { env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$EMPTYD" "$@"; }
 lsr() { (cd "$EMPTYD" && iso GIT_DIR=/nonexistent GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 30 \
-          git ${CREDS[@]+"${CREDS[@]}"} ls-remote -- "$1" 2>/dev/null); }
+          git ${CREDS[@]+"${CREDS[@]}"} ls-remote -- "$1" 2> "$EMPTYD/.err"); }
+auth_failed() { grep -Eiq 'authentication failed|could not read (username|password)|terminal prompts disabled|permission denied|returned error: 40[13]|access denied' "$EMPTYD/.err" 2>/dev/null; }
+# cfg_digest — the repo's config files as git reads them for this repo: the common dir's config and config.worktree, every worktree's
+# config.worktree, and their include targets. The loop's own `branch.<b>.ai-loop` line is left out (Stage 3 writes it).
+cfg_files() { local c f q d; c="$(common_dir "$REPO")"
+  for f in "$c/config" "$c/config.worktree" "$c"/worktrees/*/config.worktree; do [ -e "$f" ] || [ "$f" = "$c/config" ] || continue; echo "$f"
+    iso git config --file "$f" --no-includes --get-regexp '^include(if\..*)?\.path$' 2>/dev/null | while read -r q d; do
+      case "$d" in "~/"*) d="$HOME/${d#??}" ;; /*) ;; *) d="$(dirname "$f")/$d" ;; esac; echo "$d"; done; done; }
+cfg_digest() { local f; cfg_files | while IFS= read -r f; do printf '== %s\n' "$f"
+    if [ -f "$f" ]; then iso git config --file "$f" --no-includes --list 2>&1 | grep -Ev '^branch\..*\.ai-loop='; else echo missing; fi; done | shasum | cut -d' ' -f1; }
+SN_CFG=""
 raw_url() { local c; c="$(common_dir "$REPO")"; iso git config --file "$c/config" --get "remote.$1.url" 2>/dev/null; }
 snap_digest() { local i=0 x=""; while [ "$i" -lt "$SN_N" ]; do x="$x${SN_NAMES[$i]} ${SN_RAW[$i]} ${SN_URL[$i]} ${SN_OK[$i]} ${SN_REFS[$i]}
 "; i=$(( i + 1 )); done; printf '%s' "$x" | shasum | cut -d' ' -f1; }
@@ -188,8 +210,10 @@ remote_snap() {
   local r i=0; SN_NAMES=(); SN_RAW=(); SN_URL=(); SN_OK=(); SN_REFS=()
   for r in $(git -C "$REPO" remote 2>/dev/null); do
     SN_NAMES[$i]="$r"; SN_RAW[$i]="$(raw_url "$r")"; SN_URL[$i]="$(git -C "$REPO" ls-remote --get-url "$r" 2>/dev/null)"
-    if SN_REFS[$i]="$(lsr "${SN_URL[$i]}")"; then SN_OK[$i]=1; else SN_OK[$i]=0; SN_REFS[$i]=""; fi; i=$(( i + 1 )); done
-  SN_N="$i"; SN_SUM="$(snap_digest)"; }
+    if SN_REFS[$i]="$(lsr "${SN_URL[$i]}")"; then SN_OK[$i]=1
+    elif [ "$CRED_N" = 0 ] && auth_failed; then SN_OK[$i]=auth; SN_REFS[$i]=""   # no helper kept: an auth failure is no reason to skip
+    else SN_OK[$i]=0; SN_REFS[$i]=""; fi; i=$(( i + 1 )); done
+  SN_N="$i"; SN_CFG="$(cfg_digest)"; SN_SUM="$(snap_digest)"; }
 reap_session() {  # reap_session <pid>: after a session ended, nothing of it may still run (its group, its ai-bg jobs)
   local t=0; group_alive "$1" && kill -TERM -- "-$1" 2>/dev/null
   AI_BG_STOP_GRACE="$GRACE" "$_BIN/ai-bg" stop --run "$RUN" >> "$ERR" 2>&1
@@ -200,7 +224,11 @@ remote_changed() {  # prints why and succeeds when a remote may have changed
   [ "$(snap_digest)" = "$SN_SUM" ] || { echo "the runner's remote snapshot changed"; return 0; }
   n="$(git -C "$REPO" remote 2>/dev/null | grep -c .)"; [ "$n" = "$SN_N" ] || { echo "the repo has $n remotes, $SN_N before the session"; return 0; }
   while [ "$i" -lt "$SN_N" ]; do
-    if [ "$(raw_url "${SN_NAMES[$i]}")" != "${SN_RAW[$i]}" ]; then echo "the URL of ${SN_NAMES[$i]} changed"; return 0; fi
+    if [ "$(raw_url "${SN_NAMES[$i]}")" != "${SN_RAW[$i]}" ] || [ "$(git -C "$REPO" ls-remote --get-url "${SN_NAMES[$i]}" 2>/dev/null)" != "${SN_URL[$i]}" ]; then
+      echo "the URL of ${SN_NAMES[$i]} changed"; return 0; fi; i=$(( i + 1 )); done
+  [ "$(cfg_digest)" = "$SN_CFG" ] || { echo "the repo's git config changed"; return 0; }
+  i=0; while [ "$i" -lt "$SN_N" ]; do
+    if [ "${SN_OK[$i]}" = auth ]; then echo "${SN_NAMES[$i]} needs a login and no known credential helper is set: cannot prove it unchanged"; return 0; fi
     if [ "${SN_OK[$i]}" = 1 ]; then
       o="$(lsr "${SN_URL[$i]}")" || { echo "${SN_NAMES[$i]} answered before the session and not after"; return 0; }
       [ "$o" = "${SN_REFS[$i]}" ] || { echo "${SN_NAMES[$i]}: $(diff <(printf '%s\n' "${SN_REFS[$i]}") <(printf '%s\n' "$o") | grep -E '^[<>]' | head -1 | sed 's/^[<>] *//')"; return 0; }
@@ -226,7 +254,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
   GHDIR="$RD/gh-empty"; mkdir -p "$GHDIR"
   ex="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)"; case "$ex" in /*) ;; *) ex="$REPO/$ex" ;; esac
   mkdir -p "$ex/info"; grep -qxF '.relay-stop*' "$ex/info/exclude" 2>/dev/null || echo '.relay-stop*' >> "$ex/info/exclude"
-  [ -n "$LOCK_ON" ] && creds_capture   # before any session can touch the global config
+  [ -n "$LOCK_ON" ] && nlog "$NAME" "$REL" - lock "remote check: $CRED_NOTE"
   if [ -n "$JOB" ] && ! job_prepare "$h"; then lock_release "$NAME"; trap - INT TERM; return 1; fi
   while [ -z "$why" ]; do
     if stop_asked; then take_stop; STOP_RUN=1; say "$NAME: .relay-stop found — stopping the run (renamed .relay-stop.done)"; nlog "$NAME" "$REL" - stopped ".relay-stop"; why=stopped; break; fi
@@ -285,7 +313,6 @@ run_handoff() {  # run_handoff <absolute handoff path>
     if [ "$idle" -ge "$IDLE_MAX" ]; then say "$NAME: $idle sessions in a row made no progress — stopping this handoff"; nlog "$NAME" "$REL" "$n" stopped "idle $idle"; why=idle; break; fi
   done
   [ -n "$JOB" ] && [ "$DRY" != 1 ] && case "$why" in done|blocked|idle|errors) job_report "$h" ;; esac
-  rm -rf "$EMPTYD"; EMPTYD=""
   lock_release "$NAME"; trap - INT TERM; [ "$why" != stopped ]; }
 
 # --- job mode (3.2): specs build on the integration branch; the runner merges each one there after its gate (5.3) -------------------------
@@ -444,7 +471,7 @@ stop_cmd() { local r="." now_=""; for a in "$@"; do case "$a" in --now) now_=now
 case "${1:-}" in -h|--help|"") sed -n '2,29p' "$0" >&2; exit 64 ;; --stop) shift; stop_cmd "$@"; exit $? ;; esac
 for a in "$@"; do [ "$a" = --dry-run ] && DRY=1; done
 [ "$DRY" = 1 ] || migrate
-mkdir -p "$RD"
+mkdir -p "$RD"; EMPTYD="$(mktemp -d)"; trap 'rm -rf "$EMPTYD"' EXIT; creds_capture   # at runner start, before any session can touch the global config
 case "${1:-}" in --smoke) smoke; exit $? ;; --audit) shift; audit "$@"; exit $? ;;
   --receipts) shift; days=30; bf=0; while [ $# -gt 0 ]; do case "$1" in --days) days="${2:-30}"; shift 2 ;; --backfill) bf=1; shift ;; *) shift ;; esac; done
     [ "$bf" = 1 ] && "$_PY" "$_BIN/_receipts.py" backfill "$RCPT" "$LOG" "$RD" "${AI_RELAY_REPOS:-$HOME/devs}"
@@ -473,7 +500,7 @@ $r=$g"; }
 say "start: $(echo $H | wc -w | tr -d ' ') handoff(s), $PAR at a time · $MODEL/$EFFORT · permission $PERM · log $LOG"
 command -v caffeinate >/dev/null 2>&1 && [ "$DRY" != 1 ] && { caffeinate -i -w $$ & }   # macOS: no idle sleep while the runner lives
 if [ -z "${G1:-}" ]; then trap on_signal INT TERM; rc=0; for h in $G0; do run_handoff "$h" || rc=1; [ -n "$STOP_RUN" ] && break; done
-else pids=""; g=0; while [ "$g" -lt "$PAR" ]; do eval "list=\${G$g:-}"; [ -n "$list" ] && { "$SELF" --_group $list & pids="$pids $!"; }; g=$(( g + 1 )); done
+else export AI_RELAY_CREDS_="$CRED_RAW"; pids=""; g=0; while [ "$g" -lt "$PAR" ]; do eval "list=\${G$g:-}"; [ -n "$list" ] && { "$SELF" --_group $list & pids="$pids $!"; }; g=$(( g + 1 )); done
   trap 'kill -TERM $pids 2>/dev/null' INT TERM; rc=0; for p in $pids; do wait "$p" || rc=1; done; fi
 say "finished. ai-relay --report shows the log; each handoff file has every spec's status."
 exit "$rc"
