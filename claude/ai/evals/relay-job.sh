@@ -28,7 +28,7 @@ git worktree add -q "$d" "$br"
     noreview) ;;
     slices*) mkdir -p api app; echo a > api/a.ts; echo b > app/b.ts; echo c > "app/my file.ts"; git add api app; git commit -qm slices
           REVIEW_SLICE=server codex-review diff relay/j "Review only api." > /dev/null 2>&1; REVIEW_SLICE=app codex-review diff relay/j "Review only app." > /dev/null 2>&1
-          echo b2 >> app/b.ts; [ "$mode" = slices-loose ] && { mkdir -p "loose dir"; echo loose > "loose dir/x y.txt"; git add "loose dir"; }; git commit -qam "fix in app"
+          echo b2 >> app/b.ts; [ "$mode" = slices-loose ] && { mkdir -p "loose dir"; echo loose > "loose dir/x y.txt"; git add "loose dir"; }; [ "$mode" = slices-rename ] && git mv a.txt app/a.txt; git commit -qam "fix in app"
           REVIEW_SLICE=app codex-review recheck relay/j > /dev/null 2>&1 ;;
     free) printf '%s\nreported\neval\n' "$(( $(date +%s) + 3600 ))" > "$XDG_STATE_HOME/ai-loop/codex.limited"
           OPENCODE_FREE_MODELS=opencode-go/x-free codex-review diff relay/j > /dev/null 2>&1; rm -f "$XDG_STATE_HOME/ai-loop/codex.limited" ;;
@@ -73,6 +73,8 @@ job -- 1; slice_spec; echo slices > "$T/mode.1"; relay "$H"
 check "slices: each slice SHIP on its own paths lets the section merge (a path with a space inside a slice counts as covered) ($(blocked_of 1 | cut -c1-90))" '[ "$(status_of 1)" = shipped ] && [ -n "$(merged_of 1)" ]'
 job -- 1; slice_spec; echo slices-loose > "$T/mode.1"; relay "$H"
 check "slices: a later change outside every slice is refused, its path (with spaces) named whole ($(blocked_of 1 | cut -c1-70))" 'case "$(blocked_of 1)" in "gate 2: loose dir/x y.txt changed and no review slice covers them") true ;; *) false ;; esac'
+job -- 1; slice_spec; echo slices-rename > "$T/mode.1"; relay "$H"
+check "slices: a rename out of an uncovered path into a slice is refused, the old path named ($(blocked_of 1 | cut -c1-70))" 'case "$(blocked_of 1)" in "gate 2: a.txt changed and no review slice covers them") true ;; *) false ;; esac'
 
 # 3) continue: 2 depends on the blocked 1 (no Depends line = every section before), 3 does not and still runs
 job 'On open findings: continue' -- 1 2 3:none; echo noreview > "$T/mode.1"; relay "$H"
