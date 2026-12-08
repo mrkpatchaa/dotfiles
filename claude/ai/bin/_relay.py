@@ -320,7 +320,7 @@ def gate_reviews(repo, log, ctree, slices_file, integ_tip=""):
     except OSError:
         pass
     if sl and integ_tip:  # with slices, every path the section changes (docs/tasks/ left out) must be inside some slice
-        names = git("diff", "--name-only", integ_tip, ctree).stdout.split()
+        names = [x for x in git("diff", "--name-only", "-z", integ_tip, ctree).stdout.split("\0") if x]
         loose = [x for x in names if not x.startswith("docs/tasks/")
                  and not any(x == c or x.startswith(c + "/") for c in covered)]
         if loose:
@@ -346,7 +346,7 @@ def gate_reviews(repo, log, ctree, slices_file, integ_tip=""):
             if last["verdict"] != "SHIP":
                 return f"the last Codex review of {label} on this tree says {last['verdict']}"
             if paths:  # a change after this review that no slice covers was never reviewed
-                names = git("diff", "--name-only", last["tree"], ctree).stdout.split()
+                names = [x for x in git("diff", "--name-only", "-z", last["tree"], ctree).stdout.split("\0") if x]
                 loose = [n for n in names if not any(n == c or n.startswith(c + "/") for c in covered)]
                 if loose:
                     return f"{loose[0]} changed after the {label} review and no review slice covers it"
