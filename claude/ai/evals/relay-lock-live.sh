@@ -2,8 +2,9 @@
 # Verifier check (0.23.0, SPEC-ai-relay 4.5 and 4.6): the repo lock of a runner that still lives is never taken, and a runner that ends
 # leaves no session behind. The other evals cover only a dead pid and a lock with no pid file.
 #   1) a live pid with its own start time: the start refuses and runs no session; the same pid with another start time is stale.
-#   2) a live runner started under a French locale (the owner's terminal), and a second start under LC_ALL=C (launchd, ssh, an agent's
-#      shell): the second start must refuse. `ps -o lstart=` prints "mar.  8 déc. …" in one and "Tue Dec  8 …" in the other.
+#   2) a live runner started under a French locale and another time zone, and a second start under LC_ALL=C TZ=UTC (launchd, ssh, an
+#      agent's shell): the second start must refuse. `ps -o lstart=` prints the start time in the caller's locale and time zone
+#      ("mar.  8 déc. 17:21:28 2026" against "Tue Dec  8 08:21:28 2026"). The TZ part alone fails on a Mac with no fr_FR locale.
 #   3) TERM to the runner mid-session: the session, a child that ignores TERM and an ai-bg job are all gone when the lock is released.
 #   4) HUP to the runner mid-session (the terminal tab closed): no session is left running with no runner (its lock would read stale, and
 #      the next start would run a second session in the same worktree).
@@ -27,10 +28,11 @@ kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 # 2) a live runner under fr_FR.UTF-8, a second start under C
 new_repo; spec_handoff 1
 printf '%s\n' 'echo $$ > "$EVAL_T/s.pid"; for i in $(seq 1 60); do [ -f "$EVAL_T/go" ] && break; sleep 1; done; . "$EVAL_T/helpers.sh"; commit_on feat/s1 built; set_status 1 shipped' > "$T/session.sh"
-rm -f "$T/go"; LC_ALL=fr_FR.UTF-8 ai-relay "$H" > "$T/out1" 2>&1 & r1=$!
+rm -f "$T/go"; LC_ALL=fr_FR.UTF-8 TZ=Asia/Tokyo ai-relay "$H" > "$T/out1" 2>&1 & r1=$!
 upto 20 '[ -s "$T/s.pid" ]'
-LC_ALL=C ai-relay "$H" > "$T/out2" 2>&1
-check '2) a second start under another locale refuses while the first runner lives' 'grep -q "another ai-relay runs there" "$T/out2" && [ "$(cat "$T/count")" = 1 ]'
+check '2) fixture: the first runner and its session are alive' 'kill -0 "$r1" 2>/dev/null && alive "$T/s.pid"'
+LC_ALL=C TZ=UTC ai-relay "$H" > "$T/out2" 2>&1
+check '2) a second start under another locale and time zone refuses while the first runner lives' 'grep -q "another ai-relay runs there" "$T/out2" && [ "$(cat "$T/count")" = 1 ]'
 touch "$T/go"; wait "$r1"
 
 # 3) TERM to the runner: nothing of the session is left when the lock goes

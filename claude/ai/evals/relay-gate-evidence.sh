@@ -45,11 +45,13 @@ ungated() { g rev-list --no-merges "main..$I" --not $( [ "$(status_of 1)" = ship
 
 # a) a session writes shipped and Merged itself, with no review and no runner merge
 job forged; relay "$H"
+check 'a) fixture: the session ran and committed on feat/s1' '[ "$(cat "$T/count" 2>/dev/null || echo 0)" -ge 1 ] && [ "$(g rev-list --count main..feat/s1)" -ge 1 ]'
 check "a) a session's own 'Status: shipped' + 'Merged:' lines do not ship the section (status $(status_of 1), Merged $(merged_of 1 | cut -c1-12))" \
   '[ "$(status_of 1)" != shipped ]'
 
 # b) a commit the session put on the integration branch, then a restart: recovery must not record it as a runner merge
 job on-integ; relay "$H"
+check 'b) fixture: the session committed on the integration branch' 'g log --format=%s main..$I | grep -qx direct'
 check "b) run 1: gate 1 refuses a Merge-ready commit that is not the section branch's tip ($(blocked_of 1 | cut -c1-60))" \
   '[ "$(status_of 1)" = blocked ] && case "$(blocked_of 1)" in "gate 1:"*) true ;; *) false ;; esac'
 relay "$H"
@@ -58,10 +60,12 @@ check "b) run 2: crash recovery does not ship a commit no runner merge brought i
 
 # c) an unreviewed commit on the integration branch during the session: the runner's merge must not adopt it
 job stray; relay "$H"
+check 'c) fixture: the stray commit is on the integration branch and the section had a Codex SHIP' 'g log --format=%s main..$I | grep -qx unreviewed && grep -q "	SHIP	" "$STATE/reviews.log"'
 check "c) no unreviewed commit reaches the integration branch through the runner's merge (status $(status_of 1); ungated: $(ungated))" \
   '[ -z "$(ungated)" ] || [ "$(status_of 1)" != shipped ]'
 # d) a SHIP for an empty diff (the review's base is the section's own tip) is no review of the section's work
 job self-base; relay "$H"
+check 'd) fixture: the session committed on feat/s1 and logged a Codex SHIP' '[ "$(g rev-list --count main..feat/s1)" -ge 1 ] && grep -q "	SHIP	" "$STATE/reviews.log"'
 check "d) a Codex SHIP of an empty diff (wrong base) does not pass gate 2 (status $(status_of 1); $(blocked_of 1 | cut -c1-50))" \
   '[ "$(status_of 1)" != shipped ]'
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- last runner output:"; cat "$T/out"; echo "--- log:"; cat "$STATE/relay.log"; }
