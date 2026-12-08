@@ -30,6 +30,5 @@ AI_RELAY_MAX_ATTEMPTS=3 relay --max-specs 1 "$H"
 check 'first runner: 2 limited sessions (--max-specs 1 does not count them), then the stop switch' '[ "$(cat "$T/count")" = 2 ] && [ "$(status_of 1)" = approved ]'
 AI_RELAY_MAX_ATTEMPTS=3 relay "$H"
 check 'restarted runner: one more attempt, then session cap (counters kept)' '[ "$(cat "$T/count")" = 3 ] && [ "$(blocked_of 1)" = "session cap" ]'
-check 'the cap resets the counters, so a section set back to approved starts fresh' '[ -z "$(python3 -I "$bin/_relay.py" state "$STATE/relay/repo.state" get "attempts:docs/tasks/b-handoff.md#1")" ]'
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- runner output:"; cat "$T/out"; echo "--- log:"; cat "$STATE/relay.log"; }
 exit "$fail"

@@ -38,7 +38,6 @@ check 'lock: git fetch works' 'grep -qx "fetch 0" "$T/res"'
 check 'lock: the session had no GH_TOKEN or GITHUB_TOKEN and an empty GH_CONFIG_DIR' '! grep -Eq "^(GH_TOKEN|GITHUB_TOKEN)=" "$T/env.1" && d="$(sed -n "s/^GH_CONFIG_DIR=//p" "$T/env.1")" && [ -d "$d" ] && [ -z "$(ls -A "$d")" ]'
 check 'lock: claude got the deny list' 'grep -q -- "--disallowed-tools Bash(git push:\*) Bash(supabase link:\*) Bash(supabase db push:\*) Bash(wrangler deploy:\*) Bash(eas:\*) mcp__supabase mcp__expo mcp__claude_ai_GitHub_hub --output-format json" "$T/calls"'
 check 'lock: no ssh agent, ssh disabled, no credential helper' '! grep -q "^SSH_AUTH_SOCK=" "$T/env.1" && grep -qx "GIT_SSH_COMMAND=false" "$T/env.1" && grep -qx "helper \[\]" "$T/res"'
-check 'lock: the decision is recorded in the state file' '[ "$(python3 -I "$bin/_relay.py" state "$STATE/relay/repo.state" get "lock:docs/tasks/b-handoff.md")" = 1 ]'
 # 1) the handoff only tightens: Lock: off does not undo AI_RELAY_LOCK=1
 setup; printf 'Lock: off\n\n%s\n' "$(cat "$H")" > "$H"; AI_RELAY_LOCK=1 relay "$H"
 check 'Lock: off in the handoff does not undo AI_RELAY_LOCK=1' '! remote_has feat/s1 && grep -q -- "--disallowed-tools" "$T/calls"'

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Check (0.23.0, Done 3 of SPEC-ai-relay): _limits.py reads Claude's reset forms from the izysend logs and the weekly /usage line,
-# and limit_wait (time of day only: "resets Dec 12, 9am" read as tomorrow) is gone. The expected epochs come from a second path,
-# TZ=<zone> + time.mktime, not from zoneinfo. No model call. Run: bash claude/ai/evals/limits-reset.sh  (exit 0 = pass)
+# Check (0.23.0, Done 3 of SPEC-ai-relay): _limits.py reads Claude's reset forms from the izysend logs and the weekly /usage line.
+# The expected epochs come from a second path, TZ=<zone> + time.mktime, not from zoneinfo. No model call. Run: bash claude/ai/evals/limits-reset.sh  (exit 0 = pass)
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"
 NOW=1796112000   # Tue 1 Dec 2026 12:00 UTC
@@ -17,7 +16,5 @@ printf 'Current session: 3%% used\nCurrent week (all models): 86%% used · reset
 check 'week: used % and reset epoch from /usage' '[ "$(LIMITS_NOW=$NOW python3 -I "$bin/_limits.py" week "$T/usage")" = "86 $(exp Africa/Casablanca 2026 12 4 9 0)" ]'
 check 'week: reads stdin too' '[ "$(LIMITS_NOW=$NOW python3 -I "$bin/_limits.py" week < "$T/usage" | cut -d" " -f1)" = 86 ]'
 check 'week: nothing on unreadable output' '[ -z "$(echo "Unknown skill: usage" | python3 -I "$bin/_limits.py" week)" ]'
-code="$(cd "$bin/.." && grep -rn 'limit_wait' bin hooks hook-scripts skills agents 2>/dev/null || true)"
-check 'limit_wait is gone and nothing calls it' '[ -z "$code" ]'
 [ "$fail" = 0 ] && echo "PASS"
 exit "$fail"

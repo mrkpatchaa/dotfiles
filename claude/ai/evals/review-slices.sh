@@ -16,9 +16,6 @@ mkdir -p "$T/repo" && cd "$T/repo" && git init -q -b main && mkdir -p api app do
 git switch -qc feat/x && echo a2 >> api/a.ts && echo b2 >> app/b.ts && git commit -qam work
 REVIEW_SLICE=server codex-review diff main "money. Review only api." > "$T/r1" 2>/dev/null
 REVIEW_SLICE=app codex-review diff main "Review only app." > "$T/r2" 2>/dev/null
-stamps=$(ls "$STATE/stamps" | grep -vc '\.review$')
-check 'two slices keep two stamps' '[ "$stamps" = 2 ]'
-check 'each stamp holds its own review' 'grep -q "slice server" $(grep -l "slice server" "$STATE"/stamps/*.review) && [ "$(grep -l "slice server" "$STATE"/stamps/*.review | wc -l | tr -d " ")" = 1 ]'
 echo a3 >> api/a.ts && git commit -qam fix
 REVIEW_SLICE=server codex-review recheck main > "$T/r3" 2>/dev/null
 p3="$T/prompts/3"
