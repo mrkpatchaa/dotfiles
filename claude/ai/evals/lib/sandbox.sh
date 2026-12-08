@@ -10,6 +10,6 @@ export HOME="$T/home" XDG_STATE_HOME="$T/state" CODEX_HOME="$T/codex" AI_RELAY_R
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@local GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@local
 export PATH="$FAKE:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
 STATE="$T/state/ai-loop"
-trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; [ -n "${KEEP_T:-}" ] || rm -rf "$T"' EXIT
 fail=0
 check() { if eval "$2"; then echo "ok:   $1"; else echo "FAIL: $1"; fail=1; fi; }   # check <what> <shell test>

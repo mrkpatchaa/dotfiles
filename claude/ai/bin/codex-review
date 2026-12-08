@@ -19,6 +19,7 @@
 #        REVIEW_NOTES_FILES=0  findings go to $STATE_DIR/findings.jsonl only, not to docs/tasks/review-notes/ (0.18.0; see `review-notes -h`)
 #        REVIEW_FREE_TIMEOUT=600  lane timeout for a free model    REVIEW_FREE_TRIES=1  free models tried per call (0.15.0)
 #        OPENCODE_FREE_MODELS="…"   free models are asked before these (REVIEW_FREE=0: not for reviews; repo opt-out: git config ai-loop.freelane off)
+#        REVIEW_SLICE=<name>    one review slice of a spec (0.23.0): its own stamp, round counter and saved review, and its name in the log
 #        REVIEW_NO_OPENCODE=1 → skip the OpenCode fallback     REVIEW_NOTE=<text> → appended to the prompt
 #        CODEX_MAX_PARALLEL=3   Codex reviews allowed at once across all repos (0 = no cap); a call waits for a slot inside its budget
 #        REVIEW_BUDGET=2100      seconds for the whole call, all lanes together, slot wait included (the commit hook passes less)
@@ -28,7 +29,9 @@
 #        CODEX_PREFLIGHT=0 → don't read Codex's own usage data before calling it     CODEX_REVIEW_JSON=0 → plain `codex exec` output
 #        CODEX_WEEKLY_DOWNGRADE_AT=90   once Codex's last usage snapshot shows the 7-day window at this % or more, every review runs on
 #        CODEX_REVIEW_MODEL_CHEAP=gpt-6-luna at CODEX_REVIEW_EFFORT_CHEAP=high (max is lowered to high when REVIEW_BUDGET < 900) and the REVIEWER line says so (0 = never downgrade)
-#        Every call appends one line per lane to $STATE_DIR/reviews.log — `ai-limits log` shows who answered, the verdict and why not
+#        Every call appends one line per lane to $STATE_DIR/reviews.log — `ai-limits log` shows who answered, the verdict and why not.
+#        Columns 11–15 (0.23.0): slice, reviewed tree (docs/tasks left out), tier (normal | focus | boost | downgraded | fallback | free |
+#        stamp | -), branch, git common dir. ai-relay's merge gate reads them.
 #        CODEX_RECHECK_EVERY=1800  a stored Codex skip, or a snapshot that would downgrade, older than this is re-checked with a one-word
 #        turn on the cheap tier before it is believed (limits get reset, credits get bought). CODEX_RECHECK=0 → trust the stored date.
 # Exit:  0 = review printed (first line: REVIEWER: <who>)   75 = no reviewer reachable   64 = usage   66 = file missing
@@ -50,10 +53,10 @@ case "$MODE" in
   diff|recheck)
     BASE="${1:-}"; [ $# -gt 0 ] && shift; FOCUS="$*"
     [ -n "$BASE" ] || BASE="$(default_base)"
-    TREE="$(work_tree)"; OLD=""; SAME=""; ST="$(stamp_file)"; s_round=0
+    TREE="$(work_tree)"; OLD=""; SAME=""; ST="$(stamp_file)"; s_round=0; GATE_TREE=""; [ -n "$TREE" ] && GATE_TREE="$(tree_minus_tasks "$TREE")"
     if [ "$MODE" = recheck ]; then   # 0.15.0: 10–17 Oct 2026, every re-review was a fresh full review and found a new, different issue each round
       [ -f "$ST" ] && IFS="$TAB" read -r s_tree s_verdict s_at s_base s_caller s_round < "$ST"
-      if [ ! -f "$ST" ]; then echo "codex-review: no earlier review of this branch — full review" >&2
+      if [ ! -f "$ST" ]; then echo "codex-review: no earlier review of this branch${REVIEW_SLICE:+ (slice $REVIEW_SLICE)} — full review" >&2
       elif [ "${s_base:-}" != "$BASE" ]; then echo "codex-review: the last review of this branch used base ${s_base:-?}, not $BASE — full review" >&2
       elif [ $(( $(now) - ${s_at:-0} )) -gt "${REVIEW_STAMP_MAX_AGE:-604800}" ]; then echo "codex-review: the last review is older than $(fmt_dur "${REVIEW_STAMP_MAX_AGE:-604800}") — full review" >&2
       elif [ -z "$TREE" ] || ! git cat-file -e "${s_tree:-x}^{tree}" 2>/dev/null || [ ! -s "$ST.review" ]; then echo "codex-review: no snapshot to compare with — full review" >&2
@@ -119,10 +122,15 @@ keep_stderr() { tail -c 8000 "$2" > "$STATE_DIR/$(printf '%s' "$1" | tr '/:' '__
 verdict_of() { norm_verdict "$1"; }
 weekly_used() { "$_PY" "$_BIN/_limits.py" codex-usage --weekly --since "$(mtime "$STATE_DIR/cleared")" 2>/dev/null | tr -cd '0-9'; }   # 7-day window %, empty when unknown
 REPO="$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
-# log_review <lane> <model> <verdict> <outcome> <note> — one tab-separated line per lane attempt in $STATE_DIR/reviews.log (`ai-limits log`)
-# Column 10 is the caller (0.14.7): REVIEW_CALLER=hook|loop|ship, else manual. The 60 s target in lab notes applies to hook rows only.
 CALLER="${REVIEW_CALLER:-manual}"
-LANE_DETAIL="$MODE${FOCUS:+ · focus}"
+LANE_DETAIL="$MODE${FOCUS:+ · focus}${REVIEW_SLICE:+ · slice $REVIEW_SLICE}"
+BRANCH_NOW="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null)"; COMMON="$(common_dir)"
+# log_review <lane> <model> <verdict> <outcome> <note> [tier] — one tab-separated line per lane attempt in $STATE_DIR/reviews.log (`ai-limits log`)
+# Column 10 is the caller (0.14.7): REVIEW_CALLER=hook|loop|ship, else manual. The 60 s target in lab notes applies to hook rows only.
+# Columns 11–15 (0.23.0): slice, reviewed tree, tier, branch, common dir. Defined before the stamp answer below, which logs too.
+log_review() { case "$4" in ok) note_last codex-review "${2:-$1}" "VERDICT: ${3:--}" "$MODE" ;; none) note_last codex-review none "no reviewer answered" "$MODE" ;; esac
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%ss\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$REPO" "$MODE" "$1" "${2:-default}" "${3:--}" "$4" "$(( $(now) - T0 ))" \
+    "$(printf '%s' "$5" | tr '\t\n' '  ' | cut -c1-220)" "$CALLER" "${REVIEW_SLICE:--}" "${GATE_TREE:--}" "${6:--}" "${BRANCH_NOW:--}" "${COMMON:--}" >> "$STATE_DIR/reviews.log"; }
 # save_stamp <reviewer line> <review file> — what this review saw, for the next `recheck`, /ai:ship and the commit hook (0.15.0).
 # The hook's own reviews (git diff HEAD, not the branch) are not stamped.
 save_stamp() { [ "$CALLER" = hook ] && return 0; [ -n "${TREE:-}" ] || return 0; case "$MODE" in diff|recheck) ;; *) return 0 ;; esac
@@ -138,9 +146,8 @@ record_findings() { local r=1 root br; [ "$MODE" = recheck ] && r=$(( ${s_round:
 REPO_MAIN="$(basename "$(dirname "$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)")" 2>/dev/null)"; [ -n "$REPO_MAIN" ] && [ "$REPO_MAIN" != . ] || REPO_MAIN="$REPO"
 if [ -n "${SAME:-}" ]; then   # nothing changed since the last review: hand it back, no model call
   echo "REVIEWER: stamp (no change since the ${s_caller:-?} review $(fmt_dur $(( $(now) - ${s_at:-0} ))) ago, round ${s_round:-?}; no model was asked)"; cat "$ST.review"
-  log_review stamp - "${s_verdict:--}" same "no change since the ${s_caller:-?} review at $(fmt_clock "${s_at:-0}")"; exit 0
+  log_review stamp - "${s_verdict:--}" same "no change since the ${s_caller:-?} review at $(fmt_clock "${s_at:-0}")" stamp; exit 0
 fi
-log_review() { case "$4" in ok) note_last codex-review "${2:-$1}" "VERDICT: ${3:--}" "$MODE" ;; none) note_last codex-review none "no reviewer answered" "$MODE" ;; esac; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$REPO" "$MODE" "$1" "${2:-default}" "${3:--}" "$4" "$(( $(now) - T0 ))" "$(printf '%s' "$5" | tr '\t\n' '  ' | cut -c1-220)" "$CALLER" >> "$STATE_DIR/reviews.log"; }
 fail_note() {  # fail_note <lane> <rc> <why> <out> <err> — for the log: the reset time and the lane's words, or the last useful stderr line
   local t; if [ "$3" = limit ]; then echo "back $(lane_back "$1"); $(sed -n '3p' "$(lane_key "$1")" | sed -E 's/^.*"message": ?"//')"; return; fi
   t="$(grep -v -e ' working, ' -e '^Reading additional input from stdin' "$5" 2>/dev/null | grep -i -m1 -A2 'error' | tr '\n' ' ' | sed 's/ *$//')"; [ -n "$t" ] || t="$(grep -E '^[^ +-]' "$5" 2>/dev/null | grep -v '^Reading additional input from stdin' | tail -1)"
@@ -234,7 +241,8 @@ else
     if [ "${CODEX_REVIEW_JSON:-1}" = "0" ]; then run_lane "codex-review: codex" "$last" "$err" codex exec "$@" -c 'approval_policy="never"' --sandbox read-only "$PROMPT"; rc=$?; cp "$last" "$out"; fi
     if [ $rc -eq 0 ] && [ -s "$last" ]; then
       m="${CM:-$(codex_model)}"; bn=""; [ -z "$downgraded" ] && [ -n "$BOOSTED" ] && bn="$BOOSTED"; rl="REVIEWER: codex (${m:-default model}${downgraded:+, downgraded: 7-day window at ${WEEKLY}%}${bn:+, $bn})"; echo "$rl"; cat "$last"; save_stamp "$rl" "$last"; record_findings "$rl" "$last" "$m"
-      a="$(weekly_used)"; log_review codex "$m" "$(verdict_of "$last")" ok "weekly ${WEEKLY:-?}% → ${a:-?}%${downgraded:+; asked for ${ASKED:-the config.toml model}}${bn:+; $bn}; first: $(first_finding "$last")"; rm -f "$out" "$err" "$last"; exit 0
+      tier=normal; [ -n "$bn" ] && tier=boost; [ "$MODE" = diff ] && [ -n "${FOCUS:-}" ] && [ -z "$bn" ] && tier=focus; [ -n "$downgraded" ] && tier=downgraded
+      a="$(weekly_used)"; log_review codex "$m" "$(verdict_of "$last")" ok "weekly ${WEEKLY:-?}% → ${a:-?}%${downgraded:+; asked for ${ASKED:-the config.toml model}}${bn:+; $bn}; first: $(first_finding "$last")" "$tier"; rm -f "$out" "$err" "$last"; exit 0
     fi
     [ $rc -eq 0 ] && rc=1   # exit 0 without a review is a failure
     why="$(after_failure codex "$rc" "$out" "$err")"; log_review codex "$CM" - "$why" "$(fail_note codex "$rc" "$why" "$out" "$err")"
@@ -287,7 +295,7 @@ if [ "${REVIEW_NO_OPENCODE:-0}" != "1" ] && ! cheap_lane_off && command -v openc
     fi
     LANE_TIMEOUT="$lt_saved"; STALL_TIMEOUT="$st_saved"
     if [ $rc -eq 0 ] && [ -s "$out" ]; then
-      rl="REVIEWER: $m ($(is_free "$m" && echo 'free, ')fallback — Codex unavailable)"; echo "$rl"; cat "$out"; save_stamp "$rl" "$out"; record_findings "$rl" "$out" "$m"; log_review "$m" "$m" "$(verdict_of "$out")" ok "fallback; first: $(first_finding "$out")"; rm -f "$out" "$err"; exit 0
+      rl="REVIEWER: $m ($(is_free "$m" && echo 'free, ')fallback — Codex unavailable)"; echo "$rl"; cat "$out"; save_stamp "$rl" "$out"; record_findings "$rl" "$out" "$m"; log_review "$m" "$m" "$(verdict_of "$out")" ok "fallback; first: $(first_finding "$out")" "$(is_free "$m" && echo free || echo fallback)"; rm -f "$out" "$err"; exit 0
     fi
     [ $rc -eq 0 ] && rc=1
     why="$(after_failure "$m" "$rc" "$out" "$err")"; log_review "$m" "$m" - "$why" "$(fail_note "$m" "$rc" "$why" "$out" "$err")"
