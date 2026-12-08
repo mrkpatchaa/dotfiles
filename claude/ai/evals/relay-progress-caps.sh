@@ -25,10 +25,11 @@ relay "$H"
 check 'branch deletion is no progress: idle stop after 2 sessions' '[ "$(cat "$T/count")" = 2 ] && grep -q "stopped	idle 2" "$STATE/relay.log"'
 # 3) a session that only ever hits a limit: never "no progress", but MAX_ATTEMPTS ends it, across a restart of the runner
 new_repo; spec_handoff 1
-printf '%s\n' 'RESULT="You'"'"'ve hit your limit · resets 3am"; IS_ERROR=true; EXIT=1' > "$T/session.sh"
-AI_RELAY_MAX_ATTEMPTS=3 relay --max-specs 2 "$H"
-check 'first runner: 2 limited sessions, then --max-specs stops it' '[ "$(cat "$T/count")" = 2 ] && [ "$(status_of 1)" = approved ]'
+printf '%s\n' 'RESULT="You'"'"'ve hit your limit · resets 3am"; IS_ERROR=true; EXIT=1; [ "$(cat "$EVAL_T/count")" = 2 ] && ai-relay --stop . 2>/dev/null' > "$T/session.sh"
+AI_RELAY_MAX_ATTEMPTS=3 relay --max-specs 1 "$H"
+check 'first runner: 2 limited sessions (--max-specs 1 does not count them), then the stop switch' '[ "$(cat "$T/count")" = 2 ] && [ "$(status_of 1)" = approved ]'
 AI_RELAY_MAX_ATTEMPTS=3 relay "$H"
 check 'restarted runner: one more attempt, then session cap (counters kept)' '[ "$(cat "$T/count")" = 3 ] && [ "$(blocked_of 1)" = "session cap" ]'
+check 'the cap resets the counters, so a section set back to approved starts fresh' '[ -z "$(python3 -I "$bin/_relay.py" state "$STATE/relay/repo.state" get "attempts:docs/tasks/b-handoff.md#1")" ]'
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- runner output:"; cat "$T/out"; echo "--- log:"; cat "$STATE/relay.log"; }
 exit "$fail"

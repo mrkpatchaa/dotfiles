@@ -46,6 +46,9 @@ check 'Lock: off in a job handoff does not undo the job lock' 'grep -q -- "--dis
 # ... and a lock recorded on stays on when a later handoff (or a session) drops the line
 setup; python3 -I "$bin/_relay.py" state "$STATE/relay/repo.state" set "lock:docs/tasks/b-handoff.md=1"; printf 'Lock: off\n\n%s\n' "$(cat "$H")" > "$H"; relay "$H"
 check 'a lock recorded on by an earlier run stays on' '! remote_has feat/s1 && grep -Eqx "push [1-9][0-9]*" "$T/res"'
+# a remote that stops answering during the session is not "changed" (compared only when it answered both times)
+setup; printf 'Lock: on\n\n%s\n' "$(cat "$H")" > "$H"; printf 'mv "$EVAL_T/remote.git" "$EVAL_T/remote.away"\n' >> "$T/session.sh"; relay "$H"; mv "$T/remote.away" "$T/remote.git"
+check 'a remote that stops answering does not block the section' '[ "$(status_of 1)" = shipped ]'
 # 3) a remote ref that changes during a locked session stops the run and blocks the section
 setup; printf 'Lock: on\n\n%s\n' "$(cat "$H")" > "$H"; printf '## 2. s2\n- Branch: `feat/s2`\nStatus: approved\n' >> "$H"; touch "$T/sneak"; relay "$H"; rm -f "$T/sneak"
 check 'a remote change during a locked session blocks the section' '[ "$(status_of 1)" = blocked ] && [ "$(blocked_of 1)" = "remote changed during a locked session" ]'

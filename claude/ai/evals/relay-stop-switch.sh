@@ -15,6 +15,11 @@ check 'the switch was renamed .relay-stop.done' '[ ! -e "$R/.relay-stop" ] && [ 
 check '.relay-stop* is in .git/info/exclude' 'grep -qxF ".relay-stop*" "$R/.git/info/exclude" && [ -z "$(g status --porcelain)" ]'
 relay "$H"
 check 'a second start runs the rest' '[ "$(cat "$T/count")" = 3 ] && [ "$(status_of 3)" = shipped ]'
+# the switch ends the run of the repo, not only the handoff that was running: the second handoff does not start
+new_repo; spec_handoff 1; H2="$R/docs/tasks/c-handoff.md"; cp "$H" "$H2"
+printf '%s\n' '. "$EVAL_T/helpers.sh"; commit_on feat/s1 x; set_status 1 shipped; ai-relay --stop . 2>/dev/null' > "$T/session.sh"
+ai-relay "$H" "$H2" > "$T/out" 2>&1
+check 'two handoffs in one repo: the switch stops the second one too' '[ "$(cat "$T/count")" = 1 ] && [ "$(python3 -I "$bin/_relay.py" field "$H2" 1 status)" = approved ]'
 # --stop --now: the session is stopped mid-run, the run ends, nothing of the session is left running
 new_repo; spec_handoff 2
 cat > "$T/session.sh" <<'SH'

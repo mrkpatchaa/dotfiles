@@ -20,6 +20,7 @@
 #   AI_RELAY_SESSIONS_PER_SPEC=3  sessions that ended without a limit, per spec    AI_RELAY_MAX_ATTEMPTS=5  every session, per spec
 #   AI_RELAY_IDLE=2           stop a handoff after this many sessions in a row with no progress (no Status change, no new commit)
 #   AI_RELAY_LOCK=0|1         the lock (default: on in job mode); _LOCK_DENY, _LOCK_UNSET (see the README)
+#   AI_RELAY_ON_OPEN=stop     job mode: `continue` goes on with the sections that do not depend on a blocked one
 #   AI_RELAY_BG_WAIT=0        ms; above 0 sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS, and the loop may run the implementer in the background
 #   AI_RELAY_RECEIPTS=~/devs/.ai-relay/receipts   AI_RELAY_REPOS=~/devs (--backfill)   AI_RELAY_JOB_PENDING_DAYS=30
 # Every stage rule lives in skills/loop/SKILL.md: each session is `claude -p "/ai:loop <handoff> unattended[ job]"`.
@@ -75,7 +76,7 @@ lock_take() { local d="$RD/lock-$1" p s
 lock_release() { rm -rf "$RD/lock-$1"; }
 
 # --- waiting: in chunks against the clock, watching the stop switch. AI_RELAY_SLEEP=<command> replaces the whole wait (evals) --------
-STOPF=""   # <repo>/.relay-stop of the handoff that runs
+STOPF=""; STOP_RUN=""   # <repo>/.relay-stop of the handoff that runs; STOP_RUN: the switch ended the run
 stop_asked() { [ -n "$STOPF" ] && [ -f "$STOPF" ]; }
 stop_now_asked() { stop_asked && grep -q now "$STOPF" 2>/dev/null; }
 take_stop() { mv -f "$STOPF" "$STOPF.done" 2>/dev/null; }
@@ -116,19 +117,20 @@ pause_wait() {  # the pause survives a restart: the run's own pause_until, or th
 
 # --- one session (4.5): its own process group, AI_RELAY_RUN exported; stopped with TERM, ai-bg stop --run, then KILL ----------------------
 SPID=""; STOPPED=""
+lock_env() {  # fills LENV with `env` arguments: nothing when the lock is off. Sessions and the gate's Verify run under it.
+  local u i n c; LENV=(); [ -n "$LOCK_ON" ] || return 0
+  for u in $LOCK_UNSET SSH_AUTH_SOCK; do LENV+=(-u "$u"); done
+  # Layer 2: every push URL is rewritten to a scheme git cannot reach, no credential helper, no ssh agent, no ssh at all. A fetch from a
+  # remote that needs a login fails too (README). Layer 3: the tokens of LOCK_UNSET are gone and gh is signed out.
+  c="${GIT_CONFIG_COUNT:-0}"; n=0
+  for i in 'git@' 'ssh://' 'https://' 'http://' 'file://' 'git://'; do
+    LENV+=("GIT_CONFIG_KEY_$(( c + n ))=url.relay-locked://.pushInsteadOf" "GIT_CONFIG_VALUE_$(( c + n ))=$i"); n=$(( n + 1 )); done
+  LENV+=("GIT_CONFIG_KEY_$(( c + n ))=credential.helper" "GIT_CONFIG_VALUE_$(( c + n ))="); n=$(( n + 1 ))
+  LENV+=("GIT_CONFIG_COUNT=$(( c + n ))" "GH_CONFIG_DIR=$GHDIR" GIT_SSH_COMMAND=false GIT_TERMINAL_PROMPT=0); }
 session_cmd() {  # session_cmd <prompt> — fills CMD with the env and claude arguments
-  local u i n c
-  CMD=(env); for u in ${LOCK_ON:+$LOCK_UNSET SSH_AUTH_SOCK}; do CMD+=(-u "$u"); done
-  CMD+=(AUTO_HANDOFF_DISABLE=1 "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$ACW" "AI_RELAY_RUN=$RUN")
+  local i
+  lock_env; CMD=(env ${LENV[@]+"${LENV[@]}"} AUTO_HANDOFF_DISABLE=1 "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$ACW" "AI_RELAY_RUN=$RUN")
   [ "$BG_WAIT" != 0 ] && CMD+=("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$BG_WAIT")
-  if [ -n "$LOCK_ON" ]; then   # layer 2: every push URL is rewritten to a scheme git cannot reach (fetch is untouched), no credential helper,
-    # no ssh agent, no ssh at all. Layer 3: the tokens of LOCK_UNSET are gone and gh is signed out.
-    c="${GIT_CONFIG_COUNT:-0}"; n=0
-    for i in 'git@' 'ssh://' 'https://' 'http://' 'file://' 'git://'; do
-      CMD+=("GIT_CONFIG_KEY_$(( c + n ))=url.relay-locked://.pushInsteadOf" "GIT_CONFIG_VALUE_$(( c + n ))=$i"); n=$(( n + 1 )); done
-    CMD+=("GIT_CONFIG_KEY_$(( c + n ))=credential.helper" "GIT_CONFIG_VALUE_$(( c + n ))="); n=$(( n + 1 ))
-    CMD+=("GIT_CONFIG_COUNT=$(( c + n ))" "GH_CONFIG_DIR=$GHDIR" GIT_SSH_COMMAND=false GIT_TERMINAL_PROMPT=0)
-  fi
   CMD+=("$_PY" -c 'import os,sys; os.chdir(sys.argv[1]); os.setpgid(0,0); os.execvp(sys.argv[2], sys.argv[2:])' "$REPO"
         claude -p "$1" --model "$MODEL" --effort "$EFFORT" --permission-mode "$PERM" --max-turns "$TURNS" ${BUDGET_ARGS[@]+"${BUDGET_ARGS[@]}"})
   if [ -n "$LOCK_ON" ]; then CMD+=(--disallowed-tools); while IFS= read -r i; do [ -n "$i" ] && CMD+=("$i"); done <<EOF
@@ -166,16 +168,19 @@ run_session() {  # run_session <prompt>: sets RC, STOPPED (week | stop-now | "")
 
 # remote_refs — `git ls-remote` of every remote of the repo, by the runner, outside the session (lock check 3). A remote that does not
 # answer (offline, no access) is left out quietly: then nothing is compared for it.
-remote_refs() { local r o; for r in $(git -C "$REPO" remote 2>/dev/null); do
-    o="$(GIT_TERMINAL_PROMPT=0 tmo 30 git -C "$REPO" ls-remote "$r" 2>/dev/null)" && printf '%s\n%s\n' "== $r" "$o"; done; }
-remote_changed() {  # remote_changed <before>: names the first changed remote ref, or fails
-  local after; after="$(remote_refs)"; [ "$1" = "$after" ] && return 1
-  diff <(printf '%s\n' "$1") <(printf '%s\n' "$after") | grep -E '^[<>]' | grep -v '== ' | head -1 | sed 's/^[<>] *//'; return 0; }
+remote_refs() { local r o; for r in $(git -C "$REPO" remote 2>/dev/null); do   # "<remote> <sha> <ref>" lines, "<remote> ok" when it answered
+    o="$(GIT_TERMINAL_PROMPT=0 tmo 30 git -C "$REPO" ls-remote "$r" 2>/dev/null)" && { echo "$r ok"; printf '%s\n' "$o" | sed "s|^|$r |"; }; done; }
+remote_changed() {  # remote_changed <before>: names the first changed ref of a remote that answered before and after, or fails
+  local after both a b; after="$(remote_refs)"
+  both="$(printf '%s\n%s\n' "$1" "$after" | awk '$2=="ok"' | sort | uniq -d | cut -d' ' -f1 | tr '\n' ' ')"; [ -n "$both" ] || return 1
+  keep() { awk -v r=" $both" 'index(r, " " $1 " ") && $2 != "ok"' | sort; }
+  a="$(printf '%s\n' "$1" | keep)"; b="$(printf '%s\n' "$after" | keep)"; [ "$a" = "$b" ] && return 1
+  diff <(printf '%s\n' "$a") <(printf '%s\n' "$b") | grep -E '^[<>]' | head -1 | sed 's/^[<>] *//'; return 0; }
 on_signal() { [ -n "$SPID" ] && stop_session signal; [ -n "${NAME:-}" ] && { nlog "$NAME" "${REL:--}" - stopped "signal"; lock_release "$NAME"; }; exit 143; }
 
 # --- one handoff ------------------------------------------------------------------------------------------------------------------------
 run_handoff() {  # run_handoff <absolute handoff path>
-  local h="$1" t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 progress hb why="" key prompt rb rc_ref
+  local h="$1" t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 done_n=0 progress hb why="" key prompt rb rc_ref
   REPO="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "$h is not inside a git repo"; return 1; }
   REL="${h#$REPO/}"; NAME="$(basename "$REPO")"; SF="$RD/$NAME.state"; STOPF="$REPO/.relay-stop"
   JOB=""; [ "$(rp header "$h" Mode)" = job ] && JOB=1
@@ -192,17 +197,16 @@ run_handoff() {  # run_handoff <absolute handoff path>
   ex="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)"; case "$ex" in /*) ;; *) ex="$REPO/$ex" ;; esac
   mkdir -p "$ex/info"; grep -qxF '.relay-stop*' "$ex/info/exclude" 2>/dev/null || echo '.relay-stop*' >> "$ex/info/exclude"
   if [ -n "$JOB" ] && ! job_prepare "$h"; then lock_release "$NAME"; trap - INT TERM; return 1; fi
-  [ "$DRY" = 1 ] || pause_wait || why=stopped
   while [ -z "$why" ]; do
-    if stop_asked; then take_stop; say "$NAME: .relay-stop found — stopping (renamed .relay-stop.done)"; nlog "$NAME" "$REL" - stopped ".relay-stop"; why=stopped; break; fi
+    if stop_asked; then take_stop; STOP_RUN=1; say "$NAME: .relay-stop found — stopping the run (renamed .relay-stop.done)"; nlog "$NAME" "$REL" - stopped ".relay-stop"; why=stopped; break; fi
     [ "$DRY" = 1 ] || pause_wait || continue
     [ -n "$JOB" ] && { job_boundary "$h" || { why=blocked; break; }; }
     at="$(rp target "$h")"
     if [ -z "$at" ]; then say "$NAME: no spec left in $REL ($(statuses "$h"))"; nlog "$NAME" "$REL" - done "$(statuses "$h")"; why=done; break; fi
-    if [ "$n" -ge "$MAXSPECS" ]; then say "$NAME: --max-specs $MAXSPECS reached"; nlog "$NAME" "$REL" - stopped "max-specs"; why=stopped; break; fi
+    if [ "$done_n" -ge "$MAXSPECS" ]; then say "$NAME: --max-specs $MAXSPECS reached"; nlog "$NAME" "$REL" - stopped "max-specs"; why=stopped; break; fi
     key="$REL#$at"; att="$(rp state "$SF" get "attempts:$key")"; ses="$(rp state "$SF" get "sessions:$key")"
     if [ "${att:-0}" -ge "$MAX_ATT" ] || [ "${ses:-0}" -ge "$PER_SPEC" ]; then
-      rp set "$h" "$at" "Status=blocked" "Blocked=session cap"; say "$NAME: section $at blocked — session cap (${att:-0} sessions, ${ses:-0} without a limit)"
+      rp set "$h" "$at" "Status=blocked" "Blocked=session cap"; rp state "$SF" set "attempts:$key=" "sessions:$key="; say "$NAME: section $at blocked — session cap (${att:-0} sessions, ${ses:-0} without a limit)"
       nlog "$NAME" "$REL" "$at" blocked "session cap: attempts ${att:-0}/$MAX_ATT, sessions ${ses:-0}/$PER_SPEC"; continue; fi
     [ -n "$JOB" ] && { job_target "$h" "$at" || continue; }
     if [ "$DRY" != 1 ] && week_low; then
@@ -236,7 +240,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
       nlog "$NAME" "$REL" "$n" limit "${sec}s; wait $(fmt_dur "$w"); ${progress:-no progress}; $after"
       wait_until "$e" "$NAME: Claude limit, then the same spec again" || continue; continue
     fi
-    ses="$(rp state "$SF" incr "sessions:$key")"
+    ses="$(rp state "$SF" incr "sessions:$key")"; done_n=$(( done_n + 1 ))
     [ -n "$JOB" ] && job_after "$h" "$at"
     after="$(statuses "$h")"
     if [ -n "$progress" ]; then idle=0; else idle=$(( idle + 1 )); fi
@@ -260,7 +264,7 @@ job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, c
   local h="$1" n st mr mg c m strays list; local -a not
   JOBN="$(basename "$h" .md)"; JOBN="${JOBN%-handoff}"
   VERIFY="$(rp header "$h" Verify)"; JBASE="$(rp header "$h" Base)"; JBASE="${JBASE:-main}"; INTEG="$(rp header "$h" Integration)"; INTEG="${INTEG:-relay/$JOBN}"
-  ON_OPEN=stop; case "$(rp header "$h" 'On open findings' | tr '[:upper:]' '[:lower:]')" in continue*) ON_OPEN=continue ;; esac
+  ON_OPEN="${AI_RELAY_ON_OPEN:-stop}"; case "$(rp header "$h" 'On open findings' | tr '[:upper:]' '[:lower:]')" in continue*) ON_OPEN=continue ;; stop*) ON_OPEN=stop ;; esac
   PLAN=""; case "$(rp header "$h" 'Plan specs' | tr '[:upper:]' '[:lower:]')" in unattended*) PLAN=1 ;; esac
   OPENF="$(dirname "$h")/$JOBN-open.md"; RCPT_JOB=(--accept-base "$JBASE" --build-base "$INTEG")
   [ -n "$VERIFY" ] || { jrefuse "no Verify: line (the merge gate needs the full check command)"; return 1; }
@@ -332,7 +336,7 @@ job_gate() {  # job_gate <handoff> <n>: the four checks of 5.3, then the merge i
     why="$(git -C "$GWT" diff --name-only --diff-filter=U | head -3 | tr '\n' ' ')"; git -C "$GWT" merge --abort 2> /dev/null; gate_clean
     gate_no "4: $br does not merge into $INTEG without conflicts (${why:-see git})"; return 1; fi
   vlog="$RD/$(date '+%Y%m%d-%H%M%S')-$NAME-verify-$2.log"; say "$NAME: section $2 — running Verify on the merge result"
-  ( cd "$GWT" && bash -c "$VERIFY" ) > "$vlog" 2>&1 < /dev/null; rc=$?
+  lock_env; ( cd "$GWT" && env ${LENV[@]+"${LENV[@]}"} bash -c "$VERIFY" ) > "$vlog" 2>&1 < /dev/null; rc=$?   # under the lock too
   if [ "$rc" -ne 0 ]; then gate_clean; gate_no "4: Verify failed (exit $rc; log $vlog)"; return 1; fi
   if grep -Eiq "$ZERO_TESTS" "$vlog"; then gate_clean; gate_no "4: Verify ran zero tests (log $vlog)"; return 1; fi
   git -C "$GWT" commit -q --no-verify -m "relay: merge section $2 ($br) into $INTEG" || { gate_clean; gate_no "4: the merge commit failed"; return 1; }
@@ -353,6 +357,7 @@ audit() {  # audit <repo> <folder>… — read-only test audits while you are aw
   local folders="" a; for a in "$@"; do if [ "$a" = --dry-run ]; then DRY=1; else folders="$folders $a"; fi; done   # --dry-run anywhere
   [ -n "$folders" ] || { say "--audit: name at least one folder (relative to the repo), e.g. web/src"; return 64; }
   [ "$DRY" = 1 ] || command -v claude >/dev/null 2>&1 || { say "claude is not on PATH"; return 69; }
+  [ "$DRY" = 1 ] || { command -v caffeinate >/dev/null 2>&1 && { caffeinate -i -w $$ & }; }   # macOS: no idle sleep while audits run
   for f in $folders; do
     slug="$(printf '%s' "$f" | tr '/' '-')"
     while :; do
@@ -412,7 +417,7 @@ case "${1:-}" in --smoke) smoke; exit $? ;; --audit) shift; audit "$@"; exit $? 
     [ "$bf" = 1 ] && "$_PY" "$_BIN/_receipts.py" backfill "$RCPT" "$LOG" "$RD" "${AI_RELAY_REPOS:-$HOME/devs}"
     "$_PY" "$_BIN/_receipts.py" report "$RCPT" --days "$days"; exit $? ;;
   --report) tail -n "${2:-20}" "$LOG" 2>/dev/null | column -t -s "$TAB" 2>/dev/null || tail -n "${2:-20}" "$LOG"; exit 0 ;;
-  --_group) shift; trap on_signal INT TERM; rc=0; for h in "$@"; do run_handoff "$h" || rc=1; done; exit "$rc" ;;
+  --_group) shift; trap on_signal INT TERM; rc=0; for h in "$@"; do run_handoff "$h" || rc=1; [ -n "$STOP_RUN" ] && break; done; exit "$rc" ;;
 esac
 H=""
 while [ $# -gt 0 ]; do case "$1" in
@@ -434,7 +439,7 @@ $r=$g"; }
   eval "G$g=\"\${G$g:-} $h\""; done
 say "start: $(echo $H | wc -w | tr -d ' ') handoff(s), $PAR at a time · $MODEL/$EFFORT · permission $PERM · log $LOG"
 command -v caffeinate >/dev/null 2>&1 && [ "$DRY" != 1 ] && { caffeinate -i -w $$ & }   # macOS: no idle sleep while the runner lives
-if [ -z "${G1:-}" ]; then trap on_signal INT TERM; rc=0; for h in $G0; do run_handoff "$h" || rc=1; done
+if [ -z "${G1:-}" ]; then trap on_signal INT TERM; rc=0; for h in $G0; do run_handoff "$h" || rc=1; [ -n "$STOP_RUN" ] && break; done
 else pids=""; g=0; while [ "$g" -lt "$PAR" ]; do eval "list=\${G$g:-}"; [ -n "$list" ] && { "$SELF" --_group $list & pids="$pids $!"; }; g=$(( g + 1 )); done
   trap 'kill -TERM $pids 2>/dev/null' INT TERM; rc=0; for p in $pids; do wait "$p" || rc=1; done; fi
 say "finished. ai-relay --report shows the log; each handoff file has every spec's status."

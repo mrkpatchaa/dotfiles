@@ -81,6 +81,8 @@ stamp_file() { local c b; c="$(common_dir)"
 common_dir() { (cd "$(git ${1:+-C "$1"} rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P); }   # one name for a repo across its worktrees
 # tree_minus_tasks <tree-ish> — that tree without docs/tasks/ (0.23.0). codex-review logs it as the reviewed tree, and ai-relay's merge gate
 # compares it with the tree of the commit to merge: reviews leave docs/tasks out, and the loop writes run notes there after a review.
+tracked_tree() { local idx t; idx="$(mktemp)"; rm -f "$idx"; cp "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null   # tracked files as they are now
+  t="$(GIT_INDEX_FILE="$idx" git add -u -- :/ >/dev/null 2>&1 && GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)"; rm -f "$idx"; printf '%s' "$t"; }
 tree_minus_tasks() { local idx t; idx="$(mktemp)"; rm -f "$idx"
   t="$(GIT_INDEX_FILE="$idx" git read-tree "$1" 2>/dev/null && { GIT_INDEX_FILE="$idx" git rm -r -q --cached --ignore-unmatch -- ':/docs/tasks' >/dev/null 2>&1; GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null; })"
   rm -f "$idx"; printf '%s' "$t"; }

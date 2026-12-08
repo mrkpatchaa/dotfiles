@@ -23,10 +23,10 @@ case "$*" in *"job report"*) [ -f "$EVAL_T/report-fails" ] && { EXIT=1; IS_ERROR
 n="$(python3 -I "$BIN/_relay.py" target "$h")"; mode="$(cat "$EVAL_T/mode.$n" 2>/dev/null || echo ok)"; br="feat/s$n"; d=".claude/worktrees/s$n"
 git rev-parse "$br" > "$EVAL_T/start.$n"
 git worktree add -q "$d" "$br"
-( cd "$d"; echo "s$n" > "s$n.txt"; [ "$mode" = fail ] && touch BREAK; [ "$mode" = zero ] && touch NOTESTS; git add -A; git commit -qm "s$n"
+( cd "$d"; ln -s /tmp node_modules; echo "s$n" > "s$n.txt"; [ "$mode" = fail ] && touch BREAK; [ "$mode" = zero ] && touch NOTESTS; git add "s$n.txt"; [ -e BREAK ] && git add BREAK; [ -e NOTESTS ] && git add NOTESTS; git commit -qm "s$n"
   case "$mode" in
     noreview) ;;
-    slices*) mkdir -p api app; echo a > api/a.ts; echo b > app/b.ts; git add -A; git commit -qm slices
+    slices*) mkdir -p api app; echo a > api/a.ts; echo b > app/b.ts; git add api app; git commit -qm slices
           REVIEW_SLICE=server codex-review diff relay/j "Review only api." > /dev/null 2>&1; REVIEW_SLICE=app codex-review diff relay/j "Review only app." > /dev/null 2>&1
           echo b2 >> app/b.ts; [ "$mode" = slices-loose ] && echo loose >> "s$n.txt"; git commit -qam "fix in app"
           REVIEW_SLICE=app codex-review recheck relay/j > /dev/null 2>&1 ;;

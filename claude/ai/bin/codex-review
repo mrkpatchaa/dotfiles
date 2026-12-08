@@ -30,7 +30,7 @@
 #        CODEX_WEEKLY_DOWNGRADE_AT=90   once Codex's last usage snapshot shows the 7-day window at this % or more, every review runs on
 #        CODEX_REVIEW_MODEL_CHEAP=gpt-6-luna at CODEX_REVIEW_EFFORT_CHEAP=high (max is lowered to high when REVIEW_BUDGET < 900) and the REVIEWER line says so (0 = never downgrade)
 #        Every call appends one line per lane to $STATE_DIR/reviews.log — `ai-limits log` shows who answered, the verdict and why not.
-#        Columns 11–15 (0.23.0): slice, reviewed tree (docs/tasks left out), tier (normal | focus | boost | downgraded | fallback | free |
+#        Columns 11–15 (0.23.0): slice, reviewed tree (tracked files, docs/tasks left out), tier (normal | focus | boost | downgraded | fallback | free |
 #        stamp | -), branch, git common dir. ai-relay's merge gate reads them.
 #        CODEX_RECHECK_EVERY=1800  a stored Codex skip, or a snapshot that would downgrade, older than this is re-checked with a one-word
 #        turn on the cheap tier before it is believed (limits get reset, credits get bought). CODEX_RECHECK=0 → trust the stored date.
@@ -53,7 +53,7 @@ case "$MODE" in
   diff|recheck)
     BASE="${1:-}"; [ $# -gt 0 ] && shift; FOCUS="$*"
     [ -n "$BASE" ] || BASE="$(default_base)"
-    TREE="$(work_tree)"; OLD=""; SAME=""; ST="$(stamp_file)"; s_round=0; GATE_TREE=""; [ -n "$TREE" ] && GATE_TREE="$(tree_minus_tasks "$TREE")"
+    TREE="$(work_tree)"; OLD=""; SAME=""; ST="$(stamp_file)"; s_round=0; GATE_TREE="$(tracked_tree)"; [ -n "$GATE_TREE" ] && GATE_TREE="$(tree_minus_tasks "$GATE_TREE")"   # tracked files: what `git diff <base>` shows
     if [ "$MODE" = recheck ]; then   # 0.15.0: 10–17 Oct 2026, every re-review was a fresh full review and found a new, different issue each round
       [ -f "$ST" ] && IFS="$TAB" read -r s_tree s_verdict s_at s_base s_caller s_round < "$ST"
       if [ ! -f "$ST" ]; then echo "codex-review: no earlier review of this branch${REVIEW_SLICE:+ (slice $REVIEW_SLICE)} — full review" >&2
