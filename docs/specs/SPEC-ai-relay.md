@@ -1,6 +1,6 @@
 # SPEC: ai-relay (ai-night renamed, with the izysend runner's features)
 
-Status: draft, waits for the owner's approval (8 Dec 2026)
+Status: approved (owner, 8 Dec 2026)
 Plugin version: ai 0.23.0
 Branch: `claude/ai-relay` from `main` (dotfiles)
 
@@ -54,7 +54,7 @@ Each section of a job handoff can add `Depends on: <n>, <n>`. With no such line,
 
 ## 4. The four features
 
-Every setting has an environment variable. A handoff header line wins over the variable for that handoff. `AI_NIGHT_*` names stay readable as fallbacks until 8 Jan 2027.
+Every setting has an environment variable. A handoff header line wins over the variable for that handoff. The `AI_NIGHT_*` names stop working (owner, 8 Dec 2026).
 
 ### 4.1 Limits and stop
 
@@ -158,11 +158,11 @@ Without the opt-in such a section is `blocked` with the reason `needs a spec`.
 
 ## 6. Rename
 
-- `bin/ai-night` → `bin/ai-relay`. `bin/ai-night` stays until 8 Jan 2027 as a two-line script: it prints "ai-night is now ai-relay" to stderr and runs `ai-relay` with the same arguments.
+- `bin/ai-night` → `bin/ai-relay`. `ai-night` is removed at once, with no alias (owner, 8 Dec 2026).
 - Keep every subcommand: `--smoke`, `--report`, `--receipts [--days N] [--backfill]`, `--audit`, `--parallel`, `--max-specs`, `--dry-run`. Add `--stop`.
 - Keep the settings `MODEL`, `EFFORT`, `PERMISSION`, `MAX_TURNS`, `AUTOCOMPACT` and `BUDGET` with their defaults, under `AI_RELAY_*` names.
 - State: `$STATE_DIR/night.log` → `relay.log`, `$STATE_DIR/night/` → `relay/`, lock folders `lock-<repo>` move with it. `ai-relay` moves them once, on its first start, if the new names do not exist.
-- Receipts: `~/devs/.ai-night/receipts` → `~/devs/.ai-relay/receipts`. Move the 26 Oct and 11 Nov folders once, and leave a symlink `~/devs/.ai-night` → `~/devs/.ai-relay` until 8 Jan 2027.
+- Receipts: `~/devs/.ai-night/receipts` → `~/devs/.ai-relay/receipts`. Move the 26 Oct and 11 Nov folders once, then remove `~/devs/.ai-night`.
 - Text: update `ai-night` in these dotfiles files: `README.md` (section "Unattended nights" → "Unattended runs"), `aliases.zsh`, `ai/bin/_common.sh`, `_receipts.py`, `ai-bg`, `grunt-run`, `mobile-setup`, `evals/receipts-base.sh`, `skills/loop/SKILL.md`, `skills/test-audit/SKILL.md`. Changelog entries of old versions keep the old name.
 - Hub (a separate PR): `lab/prompts/efficiency-pass.md` line 27 and the current rules in `lab/decisions.md` (lines 47 and 59). Old notes, batches and backlog Done items keep the old name.
 - izysend: `run-v1.sh` and `weekly-guard.sh` stay as they are. The next izysend plan can run as a job handoff (a follow-up, not part of this spec).
@@ -176,7 +176,7 @@ Without the opt-in such a section is `blocked` with the reason `needs a spec`.
 ## 8. Done means
 
 1. `ai-relay --dry-run` on a spec handoff and on a job handoff prints the `claude -p` command for the first spec, with `unattended` (and `job`), the model, effort, permission, budget and, for the job, the `--disallowed-tools` list.
-2. `ai-night <args>` prints the notice and runs `ai-relay` with the same arguments. `AI_NIGHT_BUDGET=5` still sets the budget when `AI_RELAY_BUDGET` is unset.
+2. No file in dotfiles names `ai-night` or `AI_NIGHT_` outside the changelog entries of old versions, and `command -v ai-night` finds nothing after the plugin reloads.
 3. `_limits.py reset` returns the right epoch for "resets Dec 12, 9am (Africa/Casablanca)", "resets 10:50pm (Africa/Casablanca)" and "usage limit reached|<epoch>". `limit_wait` is gone and nothing calls it.
 4. With a fake `claude` on PATH that prints a limit message with a reset 2 days away, `ai-relay` waits (it does not stop) when `AI_RELAY_MAX_WAIT=0`.
 5. With a fake `/usage` reading under the floor, `ai-relay` writes `pause-until`, and a second `ai-relay` start on the same repo waits until that time.
