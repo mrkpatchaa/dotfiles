@@ -78,7 +78,7 @@ TAB="$(printf '\t')"
 stamp_file() { local c b; c="$(common_dir)"
   b="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null)"; mkdir -p "$STATE_DIR/stamps"
   printf '%s/stamps/%s' "$STATE_DIR" "$(printf '%s|%s%s' "$c" "$b" "${REVIEW_SLICE:+|slice:$REVIEW_SLICE}" | cksum | cut -d' ' -f1)"; }
-common_dir() { (cd "$(git ${1:+-C "$1"} rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P); }   # one name for a repo across its worktrees
+common_dir() { (cd "${1:-.}" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P); }   # one name for a repo across its worktrees
 # tree_minus_tasks <tree-ish> — that tree without docs/tasks/ (0.23.0). codex-review logs it as the reviewed tree, and ai-relay's merge gate
 # compares it with the tree of the commit to merge: reviews leave docs/tasks out, and the loop writes run notes there after a review.
 tracked_tree() { local idx t; idx="$(mktemp)"; rm -f "$idx"; cp "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null   # tracked files as they are now

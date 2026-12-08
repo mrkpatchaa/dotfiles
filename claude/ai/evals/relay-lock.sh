@@ -53,10 +53,12 @@ locked; printf 'mv "$EVAL_T/remote.git" "$EVAL_T/remote.away"\n' >> "$T/session.
 check 'a remote that answered before and not after blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "answered before the session and not after" "$T/out"'
 locked; git init -q --bare "$T/other.git"; printf 'git remote set-url origin "file://$EVAL_T/other.git"; git --git-dir="$EVAL_T/remote.git" update-ref refs/heads/sneaky2 "$(git rev-parse main)"\n' >> "$T/session.sh"; relay "$H"
 check 'a session that repoints the remote and pushes is still caught' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "URL of origin changed" "$T/out"'
-# the snapshot is private and checked by digest: a session that finds it and edits it is caught
-locked; touch "$T/marker"; printf 'for f in $(find "${TMPDIR:-/tmp}" -name "refs.1" -newer "$EVAL_T/marker" 2>/dev/null); do echo "0000 refs/heads/x" >> "$f"; done\n' >> "$T/session.sh"; relay "$H"
-check 'an edited snapshot counts as a change' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "snapshot changed" "$T/out"'
-check 'the snapshot path never reaches the session' '! grep -q "relay/remotes" "$T/env.1" && ! ls "$STATE/relay" | grep -q remotes'
+# the snapshot lives in the runner's memory only: the session finds no file of it to edit
+locked; touch "$T/marker"; printf 'find "${TMPDIR:-/tmp}" "$XDG_STATE_HOME" -newer "$EVAL_T/marker" -type f 2>/dev/null | xargs grep -l "refs/heads/main" 2>/dev/null | grep -v -e "/repo/" -e "/session.sh$" > "$EVAL_T/found"\n' >> "$T/session.sh"; relay "$H"
+check 'no snapshot file exists during the session' '[ ! -s "$T/found" ] && [ "$(status_of 1)" = shipped ]'
+# the after-session check runs only once the session's leftovers are stopped: an ai-bg job that pushes later is stopped first
+locked; printf 'ai-bg start late -- sh -c "sleep 4; git --git-dir=$EVAL_T/remote.git update-ref refs/heads/late \\$(git rev-parse main)" >/dev/null\n' >> "$T/session.sh"; AI_RELAY_KILL_GRACE=2 relay "$H"; sleep 5
+check 'a leftover ai-bg job is stopped before the check (it never pushes)' '! remote_has late && [ "$(status_of 1)" = shipped ]'
 locked; g remote add dead "file://$T/no-such.git"; relay "$H"
 check 'a remote that never answered is skipped (the section ships)' '[ "$(status_of 1)" = shipped ]'
 # 3) a remote ref that changes during a locked session stops the run and blocks the section
