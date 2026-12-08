@@ -166,22 +166,28 @@ run_session() {  # run_session <prompt>: sets RC, STOPPED (week | stop-now | "")
   [ "$STOPPED" = week-after ] && STOPPED=week-wait
   SPID=""; }
 
-# Lock check 4, by the runner, outside the session. Before it: each remote's URL as git resolves it (insteadOf applied), and `git ls-remote`
-# of that URL, run outside the repo so the repo's config (which the session can edit) plays no part. After it: the same saved URLs again.
-# A changed ref, a remote that answered before and not after, or a remote whose URL changed counts as a change. Only a remote that did
-# not answer before the session either is skipped (offline, no access).
-remote_snap() {  # remote_snap <dir>: url.<n>, refs.<n> (only when it answered) and names, one file each
-  local r i=0 u; rm -rf "$1"; mkdir -p "$1"
+# Lock check 4, by the runner, outside the session. Before it: each remote's URL as git resolves it (insteadOf applied) and `git ls-remote`
+# of that URL. The snapshot sits in a private mktemp folder whose path the session never gets, and its digest and remote count stay in the
+# runner's memory. ls-remote runs in an empty folder with no repo and no repo config (GIT_DIR=/nonexistent), and `--` before the URL.
+# After the session: the same saved URLs again. A changed ref, a remote that answered before and not after, a remote whose URL changed,
+# or a snapshot that changed, lost a file or a remote all count as a change. Only a remote that did not answer before either is skipped.
+SNAPD=""; SNAP_SUM=""; SNAP_N=""; EMPTYD=""
+lsr() { (cd "$EMPTYD" && GIT_DIR=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 tmo 30 git ls-remote -- "$1" 2>/dev/null); }
+snap_sum() { (cd "$SNAPD" 2>/dev/null && ls -1 && cat ./* 2>/dev/null) | shasum | cut -d' ' -f1; }
+remote_snap() {  # remote_snap: fills SNAPD, SNAP_SUM, SNAP_N
+  local r i=0 u; [ -n "$SNAPD" ] && rm -rf "$SNAPD"; SNAPD="$(mktemp -d)"; [ -n "$EMPTYD" ] || EMPTYD="$(mktemp -d)"
   for r in $(git -C "$REPO" remote 2>/dev/null); do i=$(( i + 1 )); u="$(git -C "$REPO" ls-remote --get-url "$r" 2>/dev/null)"
-    printf '%s\n' "$r" > "$1/name.$i"; printf '%s\n' "$u" > "$1/url.$i"
-    (cd "${TMPDIR:-/tmp}" && GIT_TERMINAL_PROMPT=0 tmo 30 git ls-remote "$u" 2>/dev/null) > "$1/refs.$i.tmp" && mv "$1/refs.$i.tmp" "$1/refs.$i"; rm -f "$1/refs.$i.tmp"
-  done; }
-remote_changed() {  # remote_changed <dir of remote_snap>: prints why and succeeds when a remote may have changed
-  local f i r u o now_u
-  for f in "$1"/refs.*; do [ -f "$f" ] || continue; i="${f##*.}"; r="$(cat "$1/name.$i")"; u="$(cat "$1/url.$i")"
+    printf '%s\n' "$r" > "$SNAPD/name.$i"; printf '%s\n' "$u" > "$SNAPD/url.$i"
+    lsr "$u" > "$SNAPD/refs.$i.tmp" && mv "$SNAPD/refs.$i.tmp" "$SNAPD/refs.$i"; rm -f "$SNAPD/refs.$i.tmp"
+  done; SNAP_N="$i"; SNAP_SUM="$(snap_sum)"; }
+remote_changed() {  # prints why and succeeds when a remote may have changed
+  local f i r u o now_u n
+  [ -d "$SNAPD" ] && [ "$(snap_sum)" = "$SNAP_SUM" ] || { echo "the runner's remote snapshot changed during the session"; return 0; }
+  n="$(ls "$SNAPD" | grep -c '^name\.')"; [ "$n" = "$SNAP_N" ] || { echo "the remote snapshot lost a remote"; return 0; }
+  for f in "$SNAPD"/refs.*; do [ -f "$f" ] || continue; i="${f##*.}"; r="$(cat "$SNAPD/name.$i")"; u="$(cat "$SNAPD/url.$i")"
     now_u="$(git -C "$REPO" ls-remote --get-url "$r" 2>/dev/null)"
     [ "$now_u" = "$u" ] || { echo "the URL of $r changed ($u → ${now_u:-none})"; return 0; }
-    o="$(cd "${TMPDIR:-/tmp}" && GIT_TERMINAL_PROMPT=0 tmo 30 git ls-remote "$u" 2>/dev/null)" || { echo "$r answered before the session and not after"; return 0; }
+    o="$(lsr "$u")" || { echo "$r answered before the session and not after"; return 0; }
     [ "$o" = "$(cat "$f")" ] || { echo "$r: $(diff <(cat "$f") <(printf '%s\n' "$o") | grep -E '^[<>]' | head -1 | sed 's/^[<>] *//')"; return 0; }
   done; return 1; }
 on_signal() { [ -n "$SPID" ] && stop_session signal; [ -n "${NAME:-}" ] && { nlog "$NAME" "${REL:--}" - stopped "signal"; lock_release "$NAME"; }; exit 143; }
@@ -224,9 +230,9 @@ run_handoff() {  # run_handoff <absolute handoff path>
     before="$(statuses "$h")"; hb="$(heads "$REPO")"; n=$(( n + 1 )); N="$n"
     att="$(rp state "$SF" incr "attempts:$key")"
     say "$NAME: session $n, section $at (attempt $att) — $(rp left "$h") left ($before)"
-    [ -n "$LOCK_ON" ] && remote_snap "$RD/remotes-$NAME"
+    [ -n "$LOCK_ON" ] && remote_snap
     t0="$(now)"; run_session "$prompt"; sec=$(( $(now) - t0 ))
-    if [ -n "$LOCK_ON" ] && rc_ref="$(remote_changed "$RD/remotes-$NAME")"; then
+    if [ -n "$LOCK_ON" ] && rc_ref="$(remote_changed)"; then
       rp set "$h" "$at" "Status=blocked" "Blocked=remote changed during a locked session"
       say "$NAME: a remote ref changed during locked session $n (${rc_ref:-?}) — section $at blocked, the run stops"
       nlog "$NAME" "$REL" "$n" stopped "remote changed during a locked session: ${rc_ref:-?}"
@@ -261,6 +267,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
     if [ "$idle" -ge "$IDLE_MAX" ]; then say "$NAME: $idle sessions in a row made no progress — stopping this handoff"; nlog "$NAME" "$REL" "$n" stopped "idle $idle"; why=idle; break; fi
   done
   [ -n "$JOB" ] && [ "$DRY" != 1 ] && case "$why" in done|blocked|idle|errors) job_report "$h" ;; esac
+  rm -rf "$SNAPD" "$EMPTYD"; SNAPD=""; EMPTYD=""
   lock_release "$NAME"; trap - INT TERM; [ "$why" != stopped ]; }
 
 # --- job mode (3.2): specs build on the integration branch; the runner merges each one there after its gate (5.3) -------------------------

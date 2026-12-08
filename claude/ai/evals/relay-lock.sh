@@ -53,6 +53,10 @@ locked; printf 'mv "$EVAL_T/remote.git" "$EVAL_T/remote.away"\n' >> "$T/session.
 check 'a remote that answered before and not after blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "answered before the session and not after" "$T/out"'
 locked; git init -q --bare "$T/other.git"; printf 'git remote set-url origin "file://$EVAL_T/other.git"; git --git-dir="$EVAL_T/remote.git" update-ref refs/heads/sneaky2 "$(git rev-parse main)"\n' >> "$T/session.sh"; relay "$H"
 check 'a session that repoints the remote and pushes is still caught' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "URL of origin changed" "$T/out"'
+# the snapshot is private and checked by digest: a session that finds it and edits it is caught
+locked; touch "$T/marker"; printf 'for f in $(find "${TMPDIR:-/tmp}" -name "refs.1" -newer "$EVAL_T/marker" 2>/dev/null); do echo "0000 refs/heads/x" >> "$f"; done\n' >> "$T/session.sh"; relay "$H"
+check 'an edited snapshot counts as a change' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "snapshot changed" "$T/out"'
+check 'the snapshot path never reaches the session' '! grep -q "relay/remotes" "$T/env.1" && ! ls "$STATE/relay" | grep -q remotes'
 locked; g remote add dead "file://$T/no-such.git"; relay "$H"
 check 'a remote that never answered is skipped (the section ships)' '[ "$(status_of 1)" = shipped ]'
 # 3) a remote ref that changes during a locked session stops the run and blocks the section
