@@ -333,7 +333,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
   local h="$1" t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 done_n=0 progress hb why="" key prompt rc_ref
   REPO="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "$h is not inside a git repo"; return 1; }
   REL="${h#$REPO/}"; NAME="$(basename "$REPO")"; SF="$RD/$NAME.state"; STOPF="$REPO/.relay-stop"
-  JOB=""; [ "$(rp header "$h" Mode)" = job ] && JOB=1; job_reset   # nothing of an earlier job handoff leaks into this one
+  JOB=""; [ "$(job_hval "$h" Mode)" = job ] && JOB=1; job_reset   # nothing of an earlier job handoff leaks into this one
   [ -z "$JOB" ] && job_unpinned "$h" && return 1   # a job never becomes a spec run behind the owner's back
   if [ "$DRY" != 1 ]; then lock_take "$NAME" || return 1; fi   # a dry run writes nothing: no lock folder either
   # The lock is decided once, here, and recorded. A handoff line can only turn it on: `Lock: off` never undoes job mode or
@@ -463,11 +463,17 @@ job_unpinned() {  # job_unpinned <handoff>: a start in spec mode of a handoff th
   local r; r="$(rp state "$SF" get "pin:Mode:$REL")"; [ -n "$r" ] && [ "$r" != "=$(job_hval "$1" Mode)" ] || return 1
   say "$NAME: refused — the handoff's Mode: line changed since the job's first start (recorded \"${r#=}\"). If you changed it, run: ai-relay --repin $1"
   nlog "$NAME" "$REL" - refused "Mode: line changed"; return 0; }
-repin() {  # repin <handoff>: forget the pinned lines; the next start records the handoff's current ones
-  local h r n k; [ -f "${1:-}" ] || { say "--repin: name a job handoff file"; return 64; }
+repin() {  # repin <handoff>: forget the pinned lines; the next start records the handoff's current ones. Under the repo lock (a runner
+  # writes the same state file), and in one state write.
+  local h r n k rc=0; local -a a=(); [ -f "${1:-}" ] || { say "--repin: name a job handoff file"; return 64; }
   h="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; r="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "--repin: $h is not in a git repo"; return 66; }
-  n="$(basename "$r")"; for k in $PINS; do rp state "$RD/$n.state" set "pin:$k:${h#$r/}=" || { say "--repin: could not write $RD/$n.state"; return 1; }; done
-  say "--repin: the next start of ${h#$r/} records its pinned header lines as they are then"; }
+  n="$(basename "$r")"; NAME="$n"; REL="${h#$r/}"
+  lock_take "$n" || { say "--repin: not done — stop the run in $r first (ai-relay --stop $r), then repin"; return 75; }
+  trap 'lock_release "$n"; exit 143' INT TERM HUP
+  for k in $PINS; do a+=("pin:$k:$REL="); done
+  if rp state "$RD/$n.state" set "${a[@]}"; then say "--repin: the next start of $REL records its pinned header lines as they are then"
+  else say "--repin: could not write $RD/$n.state"; rc=1; fi
+  lock_release "$n"; trap - INT TERM HUP; return "$rc"; }
 job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, crash recovery, gates left over from a crash
   local h="$1" n st mr mg c strays list pend pn pm ok w; local -a not
   JOBN="$(basename "$h" .md)"; JOBN="${JOBN%-handoff}"

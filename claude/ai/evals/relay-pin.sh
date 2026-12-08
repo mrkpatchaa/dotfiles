@@ -5,6 +5,8 @@
 #   1 a later start refuses a handoff whose Verify:, Integration:, Stop after: or Decide: line changed, naming the line; `--repin` lets it start
 #   2 a session that changes Verify:, sets On open findings: continue or Plan specs: unattended, or removes Mode: job gets its section
 #     blocked, naming the line, and nothing merges; a later start of the handoff with no Mode: line refuses
+#   3 --repin refuses while a runner holds the repo lock, and leaves the pins in place (fails on 5481412)
+#   4 Mode: is read one way for the pin and for the dispatch: `Mode: JOB` after a pinned `Mode: job` still runs as a job (fails on 5481412)
 # Fake claude; no model call. Run: bash claude/ai/evals/relay-pin.sh  (exit 0 = pass)
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"; . "$(dirname "$0")/lib/relay.sh"
@@ -50,6 +52,19 @@ for e in 'verify|Verify' 'On open findings: continue|On open findings' 'Plan spe
 done
 n0="$(wc -l < "$T/calls" | tr -d ' ')"; relay "$H"
 check "2) the handoff with no Mode: line then refuses to start as a spec run ($(wc -l < "$T/calls" | tr -d ' ') calls, $n0 before)" '[ "$(wc -l < "$T/calls" | tr -d " ")" = "$n0" ] && grep -q "Mode: line changed" "$T/out"'
+
+# 3) --repin while a runner holds the lock
+job; printf '%s\n' 'for i in $(seq 1 30); do [ -f "$EVAL_T/go" ] && break; sleep 1; done' > "$T/session.sh"; rm -f "$T/go"
+AI_RELAY_IDLE=1 ai-relay "$H" > "$T/out" 2>&1 & r=$!
+for i in $(seq 1 20); do [ -s "$T/calls" ] && break; sleep 1; done
+ai-relay --repin "$H" > "$T/rp" 2>&1; rc=$?; touch "$T/go"; wait "$r"
+hset Verify 'true'; AI_RELAY_IDLE=1 relay "$H"
+check "3) --repin refuses while a runner holds the lock (exit $rc) and the pins stay" '[ "$rc" != 0 ] && grep -q "another ai-relay runs there" "$T/rp" && grep -q "Verify: line changed" "$T/out"'
+
+# 4) Mode: JOB after a pinned Mode: job
+job; : > "$T/session.sh"; AI_RELAY_IDLE=1 relay "$H"; n0="$(sessions)"
+sed -i '' 's/^Mode: job$/Mode: JOB/' "$H"; AI_RELAY_IDLE=1 relay "$H"
+check "4) Mode: JOB runs as the pinned job, not as a spec run ($(sessions) job session(s), $n0 before)" '[ "$(sessions)" = $(( n0 + 1 )) ] && ! grep -q "job refused" "$T/out"'
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- last runner output:"; cat "$T/out"; }
 exit "$fail"
