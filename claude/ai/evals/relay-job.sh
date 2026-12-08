@@ -55,6 +55,7 @@ check 'job: all three sections shipped with a Merged line' '[ "$(status_of 1)$(s
 check 'job: section 2 started from the integration branch after merge 1' '[ -n "$(merged_of 1)" ] && [ "$(cat "$T/start.2")" = "$(merged_of 1)" ]'
 check 'job: the integration branch holds the 3 merges; Base is unchanged' '[ "$(g rev-parse $I)" = "$(merged_of 3)" ] && [ "$(g rev-list --merges --count main..$I)" = 3 ] && [ "$(g rev-parse main)" = "$base0" ]'
 check 'job: the session got "unattended job" and the deny list (lock on by default)' 'grep -q -- "-p /ai:loop docs/tasks/j-handoff.md unattended job --model" "$T/calls" && grep -q -- "--disallowed-tools" "$T/calls"'
+check 'job: its receipts store accept_base main and build_base relay/j' 'grep -l "\"accept_base\": \"main\"" "$AI_RELAY_RECEIPTS"/*/*.json | xargs grep -l "\"build_base\": \"relay/j\"" | grep -q .'
 check 'job: the report session wrote the report' '[ -f "$R/docs/tasks/j-report.md" ] && grep -q "report	.*j-report.md" "$STATE/relay.log"'
 
 # 2) each gate refusal names its own check
