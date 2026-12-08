@@ -12,6 +12,15 @@
   _relay.py deny <list>                         one deny-list entry per line ("Bash(git push:*) mcp__x" → 2 lines)
   _relay.py limit <out.json> <err> <rc>         reset epoch when the session ended on a Claude limit, "unknown" when it did but
                                                 gave no time, nothing otherwise
+Job mode (section 3.2 of SPEC-ai-relay):
+  _relay.py deps-block <handoff>                block every open section that depends on a blocked one ("depends on <n>"); prints them
+  _relay.py first-blocked <handoff>             the first blocked section up to `Stop after`, or nothing
+  _relay.py open-entries <n> <file>…            open entries of section n in the open findings tables (an unreadable row counts)
+  _relay.py slices <spec text file>             "name<TAB>paths" per review slice of a spec
+  _relay.py gate-reviews <repo> <reviews.log> <commit gate tree> <slices file>   merge gate check 2: prints why it fails, or nothing
+  _relay.py list <handoff>                      "n<TAB>status<TAB>merge_ready<TAB>merged" per section up to `Stop after`
+  _relay.py section-text <handoff> <n>          the lines of section n
+  _relay.py report <handoff> <out.md>           the short final report the runner writes when the report session failed
 """
 import json
 import os
@@ -210,6 +219,138 @@ def limit(out, err, rc):
     print(int(at) if at else "unknown")
 
 
+def deps_block(path):
+    changed = []
+    while True:
+        text = read(path)
+        secs = in_scope(text)
+        status = {x["n"]: x["status"] for x in secs}
+        hit = None
+        for x in secs:
+            if x["status"] not in OPEN:
+                continue
+            deps = [d["n"] for d in secs if d["n"] < x["n"]] if x["depends"] == "all" else \
+                ([] if x["depends"] == "none" else [int(d) for d in x["depends"].split(",") if d])
+            bad = next((d for d in deps if status.get(d) == "blocked"), None)
+            if bad is not None:
+                hit = (x["n"], bad)
+                break
+        if not hit:
+            break
+        set_lines(path, hit[0], [("Status", "blocked"), ("Blocked", f"depends on {hit[1]}")])
+        changed.append(str(hit[0]))
+    if changed:
+        print(" ".join(changed))
+
+
+def open_entries(n, paths):
+    """Rows of a markdown table: | Section | Source | Level | Files | Failing test | State |. State `open` blocks; `resolved <commit>`
+    and `provisional` (an unattended planning answer, 5.4) do not. A row whose section or state cannot be read counts as open."""
+    count = 0
+    for p in paths:
+        try:
+            text = read(p)
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if not line.strip().startswith("|"):
+                continue
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if not cells or all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) or cells[0].lower().startswith("section"):
+                continue
+            sec = re.fullmatch(r"(?:§|#|section\s*)?(\d+)", cells[0], re.I)
+            state_ = cells[-1].lower()
+            known = re.match(r"(open|resolved|provisional)\b", state_)
+            if sec and int(sec.group(1)) != int(n):
+                continue
+            if not sec or not known or known.group(1) == "open":
+                count += 1
+    print(count)
+
+
+def slices(text):
+    out, on = [], False
+    for line in text.splitlines():
+        if re.match(r"^\s*(?:#+\s*)?Review slices:?\s*$", line, re.I):
+            on = True
+            continue
+        if on:
+            m = re.match(r"^\s*[-*]\s*([A-Za-z0-9_.-]+)\s*:\s*([^|]+?)\s*(?:\|.*)?$", line)
+            if m:
+                out.append((m.group(1), m.group(2).split()))
+            elif line.strip() or out:  # the list ends at its first blank line or at any other line
+                on = False
+    return out
+
+
+ALLOWED_TIERS = ("normal", "focus", "boost")
+
+
+def gate_reviews(repo, log, ctree, slices_file):
+    """Check 2: per slice (or the one review), the last Codex review on the normal, focus or boost tier of this repo whose reviewed tree
+    matches the commit says SHIP. With slices a tree matches on the slice's paths; a later change no slice covers fails the gate."""
+    import subprocess
+
+    def git(*a):
+        return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+    common = os.path.realpath(os.path.join(repo, git("rev-parse", "--git-common-dir").stdout.strip()))
+    try:
+        sl = slices(read(slices_file)) if slices_file else []
+    except OSError:
+        sl = []
+    covered = [p.rstrip("/") for _, ps in sl for p in ps]
+    rows = []
+    try:
+        for line in open(log, encoding="utf-8", errors="replace"):
+            f = line.rstrip("\n").split("\t")
+            if len(f) < 15 or f[2] not in ("diff", "recheck") or f[6] not in ("ok", "same"):
+                continue
+            if os.path.realpath(f[14]) != common:
+                continue
+            rows.append({"lane": f[3], "verdict": f[5], "slice": "" if f[10] == "-" else f[10], "tree": f[11], "tier": f[12]})
+    except OSError:
+        pass
+    for name, paths in (sl or [("", [])]):
+        label = f"slice {name}" if name else "the review"
+        mine = [r for r in rows if r["slice"] == name and r["tree"] not in ("", "-")]
+        if paths:
+            match = lambda r: git("diff", "--quiet", r["tree"], ctree, "--", *paths).returncode == 0
+        else:
+            match = lambda r: r["tree"] == ctree
+        good = [r for r in mine if r["lane"] == "codex" and r["tier"] in ALLOWED_TIERS]
+        same = [r for r in good if match(r)]
+        if same:
+            last = same[-1]
+            if last["verdict"] != "SHIP":
+                return f"the last Codex review of {label} on this tree says {last['verdict']}"
+            if paths:  # a change after this review that no slice covers was never reviewed
+                names = git("diff", "--name-only", last["tree"], ctree).stdout.split()
+                loose = [n for n in names if not any(n == c or n.startswith(c + "/") for c in covered)]
+                if loose:
+                    return f"{loose[0]} changed after the {label} review and no review slice covers it"
+            continue
+        other = [r for r in mine if r["verdict"] == "SHIP" and match(r)]
+        if other:
+            return f"the SHIP for {label} on this tree came from a {other[-1]['tier']} review ({other[-1]['lane']}), not Codex on its normal or focus tier"
+        if any(r["verdict"] == "SHIP" for r in good):
+            return f"the Codex SHIP for {label} is for an older tree; recheck it on the final tree"
+        return f"no Codex SHIP in reviews.log for {label}"
+    return ""
+
+
+def report(path, out):
+    text = read(path)
+    job = os.path.basename(path).replace("-handoff.md", "")
+    lines = [f"# {job}: final report (written by ai-relay)", "",
+             "The report session did not finish, so ai-relay wrote this short report from the handoff's Status and Blocked lines.", "",
+             "| Section | Status | Blocked | Merged |", "|---|---|---|---|"]
+    for x in in_scope(text):
+        lines.append(f"| {x['n']}. {x['title']} | {x['status']} | {x['blocked'] or '-'} | {x['merged'] or '-'} |")
+    lines += ["", f"Integration branch: `{header(text, 'Integration') or 'relay/' + job}`, base `{header(text, 'Base') or 'main'}`. "
+              "Nothing was pushed. Read the handoff and its run notes before you merge."]
+    write_atomic(out, "\n".join(lines) + "\n")
+
+
 def main(a):
     cmd = a[0] if a else ""
     if cmd == "header" and len(a) == 3:
@@ -232,6 +373,30 @@ def main(a):
         deny(a[1])
     elif cmd == "limit" and len(a) == 4:
         limit(a[1], a[2], a[3])
+    elif cmd == "deps-block" and len(a) == 2:
+        deps_block(a[1])
+    elif cmd == "first-blocked" and len(a) == 2:
+        s = next((s for s in in_scope(read(a[1])) if s["status"] == "blocked"), None)
+        if s:
+            print(s["n"])
+    elif cmd == "open-entries" and len(a) >= 2:
+        open_entries(a[1], a[2:])
+    elif cmd == "slices" and len(a) == 2:
+        for name, paths in slices(read(a[1])):
+            print(name + "\t" + " ".join(paths))
+    elif cmd == "gate-reviews" and len(a) == 5:
+        r = gate_reviews(a[1], a[2], a[3], a[4])
+        if r:
+            print(r)
+    elif cmd == "list" and len(a) == 2:
+        for x in in_scope(read(a[1])):
+            print(f"{x['n']}\t{x['status']}\t{x['merge_ready'] or '-'}\t{x['merged'] or '-'}")
+    elif cmd == "section-text" and len(a) == 3:
+        x = find(read(a[1]), a[2])
+        if x:
+            print("\n".join(x["body"]))
+    elif cmd == "report" and len(a) == 3:
+        report(a[1], a[2])
     else:
         sys.stderr.write(__doc__)
         return 64
