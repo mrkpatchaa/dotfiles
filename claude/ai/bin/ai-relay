@@ -448,19 +448,29 @@ job_hval() {  # job_hval <handoff> <pin>: the value the runner acts on; empty wh
     StopAfter) v="$(printf '%s' "$v" | sed -n 's/[^0-9]*\([0-9][0-9]*\).*/\1/p')" ;;
   esac; printf '%s\n' "$v"; }
 job_pin() {  # job_pin <handoff>: record the lines at the first start; refuse a later start when one differs. Keeps the values in PIN_<pin>
-  # A record is "=" + the value, so an absent line ("=") never reads as a missing record or as any real value.
-  local k v r
+  # A record is "=" + the value, so an absent line ("=") never reads as a missing record or as any real value. All records are written in
+  # one state write. A handoff with some records but not all (a crash in an older runner) refuses: the gaps are never filled silently.
+  local k v r have="" miss=""; local -a w=()
   for k in $PINS; do v="$(job_hval "$1" "$k")"; r="$(rp state "$SF" get "pin:$k:$REL")"
-    if [ -z "$r" ]; then [ "$DRY" = 1 ] || rp state "$SF" set "pin:$k:$REL==$v" || { jrefuse "could not record the $(pin_line "$k"): line in $SF"; return 1; }
+    if [ -z "$r" ]; then miss="$miss $(pin_line "$k"):"; w+=("pin:$k:$REL==$v")
     elif [ "$r" != "=$v" ]; then
-      jrefuse "the handoff's $(pin_line "$k"): line changed since the job's first start (recorded \"${r#=}\", now \"$v\"). If you changed it, run: ai-relay --repin $1"; return 1; fi
-    eval "PIN_$k=\$v"; done; }
+      jrefuse "the handoff's $(pin_line "$k"): line changed since the job's first start (recorded \"${r#=}\", now \"$v\"). If you changed it, run: ai-relay --repin $1"; return 1
+    else have=1; fi
+    eval "PIN_$k=\$v"; done
+  [ -z "$miss" ] && return 0
+  [ -z "$have" ] || { jrefuse "the pinned lines of this job are incomplete (no record for$miss). Check the handoff's header lines, then run: ai-relay --repin $1"; return 1; }
+  [ "$DRY" = 1 ] || rp state "$SF" set "${w[@]}" || { jrefuse "could not record the pinned header lines in $SF"; return 1; }; }
 job_pins_changed() {  # job_pins_changed <handoff>: prints which pinned line a session changed (against the values this run uses)
   local k v p; for k in $PINS; do v="$(job_hval "$1" "$k")"; eval "p=\${PIN_$k-}"
     [ "$v" = "$p" ] || { echo "the session changed the handoff's $(pin_line "$k"): line (the runner keeps \"$p\")"; return 0; }
   done; return 1; }
 job_unpinned() {  # job_unpinned <handoff>: a start in spec mode of a handoff that was pinned as a job (a session removed Mode: job)
-  local r; r="$(rp state "$SF" get "pin:Mode:$REL")"; [ -n "$r" ] && [ "$r" != "=$(job_hval "$1" Mode)" ] || return 1
+  local r k any=""; r="$(rp state "$SF" get "pin:Mode:$REL")"
+  if [ -z "$r" ]; then for k in $PINS; do [ -n "$(rp state "$SF" get "pin:$k:$REL")" ] && any=1 && break; done
+    [ -n "$any" ] || return 1
+    say "$NAME: refused — the handoff has pinned job lines but no Mode: record (an incomplete pin set). Check its header lines, then run: ai-relay --repin $1"
+    nlog "$NAME" "$REL" - refused "incomplete pin set"; return 0; fi
+  [ "$r" != "=$(job_hval "$1" Mode)" ] || return 1
   say "$NAME: refused — the handoff's Mode: line changed since the job's first start (recorded \"${r#=}\"). If you changed it, run: ai-relay --repin $1"
   nlog "$NAME" "$REL" - refused "Mode: line changed"; return 0; }
 repin() {  # repin <handoff>: forget the pinned lines; the next start records the handoff's current ones. Under the repo lock (a runner

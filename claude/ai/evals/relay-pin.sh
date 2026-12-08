@@ -7,6 +7,8 @@
 #     blocked, naming the line, and nothing merges; a later start of the handoff with no Mode: line refuses
 #   3 --repin refuses while a runner holds the repo lock, and leaves the pins in place (fails on 5481412)
 #   4 Mode: is read one way for the pin and for the dispatch: `Mode: JOB` after a pinned `Mode: job` still runs as a job (fails on 5481412)
+#   5 an incomplete pin set (an older runner killed while it pinned) refuses, in job mode and as a spec run, and points at --repin
+#     (fails on 6664f9b, which filled the gaps or started the spec run)
 # Fake claude; no model call. Run: bash claude/ai/evals/relay-pin.sh  (exit 0 = pass)
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"; . "$(dirname "$0")/lib/relay.sh"
@@ -65,6 +67,21 @@ check "3) --repin refuses while a runner holds the lock (exit $rc) and the pins 
 job; : > "$T/session.sh"; AI_RELAY_IDLE=1 relay "$H"; n0="$(sessions)"
 sed -i '' 's/^Mode: job$/Mode: JOB/' "$H"; AI_RELAY_IDLE=1 relay "$H"
 check "4) Mode: JOB runs as the pinned job, not as a spec run ($(sessions) job session(s), $n0 before)" '[ "$(sessions)" = $(( n0 + 1 )) ] && ! grep -q "job refused" "$T/out"'
+
+# 5) an incomplete pin set: the fixture drops records from the state file, as a runner killed between separate writes left them
+drop_pins() { python3 -I - "$STATE/relay/repo.state" "$@" <<'PY2'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for k in sys.argv[2:]:
+    d.pop("pin:%s:docs/tasks/j-handoff.md" % k, None)
+json.dump(d, open(p, "w"))
+PY2
+}
+job; AI_RELAY_IDLE=1 relay "$H"; n0="$(wc -l < "$T/calls" | tr -d ' ')"
+drop_pins Decide; AI_RELAY_IDLE=1 relay "$H"
+check '5) a job with an incomplete pin set refuses and points at --repin' '[ "$(wc -l < "$T/calls" | tr -d " ")" = "$n0" ] && grep -q "pinned lines of this job are incomplete (no record for Decide:)" "$T/out" && grep -q -- "--repin" "$T/out"'
+drop_pins Mode; sed -i '' 's/^Mode: job$/Mode: spec/' "$H"; python3 -I "$bin/_relay.py" set "$H" 1 Status=approved; AI_RELAY_IDLE=1 relay "$H"
+check '5) with no Mode: record, a spec run of that handoff refuses too' '[ "$(wc -l < "$T/calls" | tr -d " ")" = "$n0" ] && grep -q "no Mode: record (an incomplete pin set)" "$T/out"'
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- last runner output:"; cat "$T/out"; }
 exit "$fail"
