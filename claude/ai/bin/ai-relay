@@ -169,7 +169,7 @@ run_session() {  # run_session <prompt>: sets RC, STOPPED (week | stop-now | "")
 # Lock check 4, by the runner, outside the session. Before it, in the runner's memory only (no file the session could edit): each remote's
 # raw `remote.<name>.url`, its URL as git resolves it (insteadOf applied), and `git ls-remote` of that URL. The session's processes and
 # ai-bg jobs are stopped before the check after it. ls-remote runs isolated: an empty folder, no repo, no system, global or XDG config, no
-# GIT_CONFIG_COUNT/PARAMETERS, `--` before the URL; only the known credential helpers read from the global config once, when the runner started.
+# GIT_CONFIG_COUNT/PARAMETERS, `--` before the URL; only the known credential helpers read from the system and global config once, when the runner started.
 # The repo's config files (common config, config.worktree files, their include targets) are digested before it too.
 # A changed ref, a remote that answered before and not after, a changed raw or resolved URL, a changed config file or a different remote
 # count all count as a change. A remote whose login failed before the session while no known credential helper is kept counts as a
@@ -180,7 +180,7 @@ creds_capture() {  # once, at runner start: only known credential helpers; any o
   local k v kept=0 dropped=0; CREDS=()
   # A --parallel group gets the parent's reading (taken before any session started), not a fresh one.
   if [ "${AI_RELAY_CREDS_+set}" = set ]; then CRED_RAW="$AI_RELAY_CREDS_"; unset AI_RELAY_CREDS_
-  else CRED_RAW="$(git config --global --get-regexp '^credential\.' 2>/dev/null)"; fi
+  else CRED_RAW="$(cd "$EMPTYD" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_DIR=/nonexistent git config --get-regexp '^credential\.' 2>/dev/null)"; fi   # system, global and XDG config, no repo
   while read -r k v; do [ -n "$k" ] || continue
     case "$k" in credential.helper|credential.*.helper) ;; *) continue ;; esac
     if case "$v" in ""|osxkeychain|store|cache|"!/opt/homebrew/bin/gh auth git-credential"|"!/usr/local/bin/gh auth git-credential"|"!/usr/bin/gh auth git-credential") true ;; *) false ;; esac; then
@@ -254,7 +254,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
   GHDIR="$RD/gh-empty"; mkdir -p "$GHDIR"
   ex="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)"; case "$ex" in /*) ;; *) ex="$REPO/$ex" ;; esac
   mkdir -p "$ex/info"; grep -qxF '.relay-stop*' "$ex/info/exclude" 2>/dev/null || echo '.relay-stop*' >> "$ex/info/exclude"
-  [ -n "$LOCK_ON" ] && nlog "$NAME" "$REL" - lock "remote check: $CRED_NOTE"
+  [ -n "$LOCK_ON" ] && [ "$DRY" != 1 ] && nlog "$NAME" "$REL" - lock "remote check: $CRED_NOTE"
   if [ -n "$JOB" ] && ! job_prepare "$h"; then lock_release "$NAME"; trap - INT TERM; return 1; fi
   while [ -z "$why" ]; do
     if stop_asked; then take_stop; STOP_RUN=1; say "$NAME: .relay-stop found — stopping the run (renamed .relay-stop.done)"; nlog "$NAME" "$REL" - stopped ".relay-stop"; why=stopped; break; fi

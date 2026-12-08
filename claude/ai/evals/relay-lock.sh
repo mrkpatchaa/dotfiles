@@ -73,6 +73,10 @@ locked; printf 'git config url.file:///elsewhere.insteadOf https://unused.exampl
 check 'a session that changes the repo config blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "git config changed" "$T/out"'
 locked; echo '[core]' > "$T/inc.cfg"; g config include.path "$T/inc.cfg"; printf 'printf "[url \\"file:///x\\"]\\n\\tinsteadOf = https://y/\\n" >> "$EVAL_T/inc.cfg"\n' >> "$T/session.sh"; relay "$H"; g config --unset include.path
 check 'a session that edits an included config file blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "git config changed" "$T/out"'
+locked; g config --unset "url.file://$T/remote.git.insteadOf"; git config --global "url.file://$T/remote.git.insteadOf" https://github.example/me/repo.git; git init -q --bare "$T/other.git"
+printf 'git config --global --unset "url.file://$EVAL_T/remote.git.insteadOf"; git config --global "url.file://$EVAL_T/other.git.insteadOf" https://github.example/me/repo.git\n' >> "$T/session.sh"; relay "$H"
+git config --global --remove-section "url.file://$T/other.git" 2>/dev/null; git config --global --remove-section "url.file://$T/remote.git" 2>/dev/null
+check 'a session that changes where the remote URL resolves (global insteadOf) blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "URL of origin changed" "$T/out"'
 locked; printf 'git config branch.feat/s1.ai-loop on\n' >> "$T/session.sh"; relay "$H"
 check 'the loop marking its branch (branch.<b>.ai-loop) is no change' '[ "$(status_of 1)" = shipped ]'
 # round 5) credential helpers: read once at runner start, known helpers only; an unknown `!command` is dropped
