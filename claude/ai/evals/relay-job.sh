@@ -23,7 +23,7 @@ case "$*" in *"job report"*) [ -f "$EVAL_T/report-fails" ] && { EXIT=1; IS_ERROR
 n="$(python3 -I "$BIN/_relay.py" target "$h")"; mode="$(cat "$EVAL_T/mode.$n" 2>/dev/null || echo ok)"; br="feat/s$n"; d=".claude/worktrees/s$n"
 git rev-parse "$br" > "$EVAL_T/start.$n"
 git worktree add -q "$d" "$br"
-( cd "$d"; ln -s /tmp node_modules; echo "s$n" > "s$n.txt"; [ "$mode" = fail ] && touch BREAK; [ "$mode" = zero ] && touch NOTESTS; git add "s$n.txt"; [ -e BREAK ] && git add BREAK; [ -e NOTESTS ] && git add NOTESTS; git commit -qm "s$n"
+( cd "$d"; ln -s /tmp node_modules; echo "s$n" > "s$n.txt"; [ "$mode" = fail ] && touch BREAK; [ "$mode" = zero ] && touch NOTESTS; [ "$mode" = tap ] && touch TAP0; [ "$mode" = silent ] && touch SILENT; git add "s$n.txt"; [ -e BREAK ] && git add BREAK; [ -e NOTESTS ] && git add NOTESTS; [ -e TAP0 ] && git add TAP0; [ -e SILENT ] && git add SILENT; git commit -qm "s$n"
   case "$mode" in
     noreview) ;;
     slices*) mkdir -p api app; echo a > api/a.ts; echo b > app/b.ts; git add api app; git commit -qm slices
@@ -41,7 +41,7 @@ SH
 job() {  # job <header lines> -- <section specs: n[:depends]>
   local hdr="" s; while [ "$1" != -- ]; do hdr="$hdr$1\n"; shift; done; shift
   new_repo; rm -f "$T"/mode.* "$T"/start.* "$T/report-fails" "$STATE/reviews.log"; cp "$T/job-session" "$T/session.sh"
-  printf '#!/bin/sh\nif [ -f BREAK ]; then echo "1 failed"; exit 1; fi\nif [ -f NOTESTS ]; then echo "No test files found"; exit 0; fi\necho "Tests  3 passed (3)"\n' > "$R/verify.sh"
+  printf '#!/bin/sh\nif [ -f BREAK ]; then echo "1 failed"; exit 1; fi\nif [ -f NOTESTS ]; then echo "No test files found"; exit 0; fi\nif [ -f TAP0 ]; then printf "TAP version 13\\n# tests 0\\n# pass 0\\n"; exit 0; fi\nif [ -f SILENT ]; then exit 0; fi\necho "Tests  3 passed (3)"\n' > "$R/verify.sh"
   g add verify.sh; g commit -qm verify
   printf "Mode: job\nVerify: sh ./verify.sh\n${hdr}\n" > "$H"
   for s in "$@"; do n="${s%%:*}"; printf '## %s. s%s\n- Spec: docs/specs/SPEC-s%s.md\n- Branch: `feat/s%s`\n' "$n" "$n" "$n" "$n" >> "$H"
@@ -61,7 +61,7 @@ check 'job: the report session wrote the report' '[ -f "$R/docs/tasks/j-report.m
 # 2) each gate refusal names its own check
 for m in noreview:"gate 2: no Codex SHIP" free:"gate 2: the SHIP for the review on this tree came from a free review" \
          older:"gate 2: the Codex SHIP for the review is for an older tree" open:"gate 3: 1 open finding(s) for section 1" \
-         fail:"gate 4: Verify failed" zero:"gate 4: Verify ran zero tests"; do
+         fail:"gate 4: Verify failed" zero:"gate 4: Verify ran zero tests" tap:"gate 4: Verify ran zero tests" silent:"gate 4: Verify printed nothing"; do
   job -- 1; echo "${m%%:*}" > "$T/mode.1"; relay "$H"
   check "gate refuses ${m%%:*}: $(blocked_of 1 | cut -c1-90)" '[ "$(status_of 1)" = blocked ] && case "$(blocked_of 1)" in "${m#*:}"*) true ;; *) false ;; esac && ! g rev-parse -q --verify $I^2 >/dev/null'
 done
@@ -98,5 +98,9 @@ check 'Integration: main refuses to start' '[ "$rc" != 0 ] && grep -q "job refus
 job -- 1; g branch $I main; g worktree add -q "$T/wt" $I; (cd "$T/wt" && echo stray > stray.txt && git add stray.txt && git commit -qm stray); g worktree remove "$T/wt"
 relay "$H"; rc=$?
 check 'a stray commit on the integration branch refuses to start and is named' '[ "$rc" != 0 ] && grep -q "commits that no section.s Merged: line reaches: $(g rev-parse $I | cut -c1-12)" "$T/out"'
+# only the runner writes Merged: and shipped, also when the session ends on a limit (verifier round 1)
+job -- 1; printf '%s\n' 'python3 -I "$BIN/_relay.py" set docs/tasks/j-handoff.md 1 Status=shipped "Merged=$(git rev-parse main)"; RESULT="You have hit your limit · resets 3am (UTC)"; IS_ERROR=true; EXIT=1' > "$T/session.sh"
+AI_RELAY_SLEEP=true AI_RELAY_MAX_WAIT=1 relay "$H"
+check "a session's own Merged: and shipped lines are undone, even when it ends on a limit (status $(status_of 1))" '[ "$(status_of 1)" = blocked ] && [ -z "$(merged_of 1)" ] && ! grep -q "^Merged:" "$H"'
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- last runner output:"; cat "$T/out"; }
 exit "$fail"

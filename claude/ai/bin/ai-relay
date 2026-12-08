@@ -256,6 +256,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
   mkdir -p "$ex/info"; grep -qxF '.relay-stop*' "$ex/info/exclude" 2>/dev/null || echo '.relay-stop*' >> "$ex/info/exclude"
   [ -n "$LOCK_ON" ] && [ "$DRY" != 1 ] && nlog "$NAME" "$REL" - lock "remote check: $CRED_NOTE"
   if [ -n "$JOB" ] && ! job_prepare "$h"; then lock_release "$NAME"; trap - INT TERM HUP; return 1; fi
+  JSHIP0=""; [ -n "$JOB" ] && JSHIP0="$(rp list "$h" | awk -F"$TAB" '$2 == "shipped" { printf "%s ", $1 }')"   # shipped before this run
   while [ -z "$why" ]; do
     if stop_asked; then take_stop; STOP_RUN=1; say "$NAME: .relay-stop found — stopping the run (renamed .relay-stop.done)"; nlog "$NAME" "$REL" - stopped ".relay-stop"; why=stopped; break; fi
     [ "$DRY" = 1 ] || pause_wait || continue
@@ -284,6 +285,9 @@ run_handoff() {  # run_handoff <absolute handoff path>
       say "$NAME: a remote ref changed during locked session $n (${rc_ref:-?}) — section $at blocked, the run stops"
       nlog "$NAME" "$REL" "$n" stopped "remote changed during a locked session: ${rc_ref:-?}"
       rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=stopped; break; fi
+    if [ -n "$JOB" ]; then job_forged "$h" "$JSHIP0"
+      if rc_ref="$(integ_moved)"; then rp set "$h" "$at" "Status=blocked" "Blocked=gate 1: $rc_ref"; say "$NAME: section $at blocked — $rc_ref; the job stops"
+        nlog "$NAME" "$REL" "$at" gate-refused "$rc_ref"; rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=blocked; break; fi; fi
     after="$(statuses "$h")"; cost="$(json_field "$OUT" total_cost_usd)"; sid="$(json_field "$OUT" session_id)"
     progress=""; [ "$before" != "$after" ] && progress=status
     [ -n "$(git -C "$REPO" rev-list --branches -n 1 --not $hb -- 2>/dev/null)" ] && progress="${progress:+$progress+}commits"
@@ -302,7 +306,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
       wait_until "$e" "$NAME: Claude limit, then the same spec again" || continue; continue
     fi
     ses="$(rp state "$SF" incr "sessions:$key")"; done_n=$(( done_n + 1 ))
-    JSTOP=""; [ -n "$JOB" ] && { job_after "$h" "$at" || JSTOP=1; }
+    [ -n "$JOB" ] && job_after "$h" "$at"
     after="$(statuses "$h")"
     if [ -n "$progress" ]; then idle=0; else idle=$(( idle + 1 )); fi
     if [ "$RC" -ne 0 ]; then errs=$(( errs + 1 )); rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$after"
@@ -311,7 +315,6 @@ run_handoff() {  # run_handoff <absolute handoff path>
     elif [ -z "$progress" ]; then rcpt "$OUT" "$REPO" "$h" "$n" no-progress "$sec" "$before" "$after"
       say "$NAME: no Status change and no new commit ($idle of $IDLE_MAX in a row; see $OUT)"; nlog "$NAME" "$REL" "$n" no-progress "${sec}s; ${cost:+\$$cost; }session $sid"
     else rcpt "$OUT" "$REPO" "$h" "$n" ok "$sec" "$before" "$after"; nlog "$NAME" "$REL" "$n" ok "${sec}s; ${cost:+\$$cost; }$progress; $after; session $sid"; fi
-    [ -n "$JSTOP" ] && { why=blocked; break; }
     if [ "$idle" -ge "$IDLE_MAX" ]; then say "$NAME: $idle sessions in a row made no progress — stopping this handoff"; nlog "$NAME" "$REL" "$n" stopped "idle $idle"; why=idle; break; fi
   done
   [ -n "$JOB" ] && [ "$DRY" != 1 ] && case "$why" in done|blocked|idle|errors) job_report "$h" ;; esac
@@ -354,6 +357,7 @@ job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, c
     done <<< "$list"
     [ -n "$ok" ] || { pn=""; pm=""; [ "$DRY" = 1 ] || rp state "$SF" set "pending:$REL="; }
   fi
+  [ "$DRY" = 1 ] || { job_forged "$h" -; list="$(rp list "$h")"; }
   # The stray check runs before recovery: every commit on the integration branch is reached by a Merged: line or the pending merge.
   not=("^$JBASE"); [ -n "$pm" ] && not+=("^$pm")
   while IFS="$TAB" read -r n st mr mg; do [ -n "$n" ] && [ "$mg" != - ] && not+=("^$mg"); done <<< "$list"
@@ -371,7 +375,8 @@ job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, c
   done <<< "$list"
   return 0; }
 job_boundary() {  # before each session: blocked sections stop the job (stop) or block what depends on them (continue)
-  local b; if [ "$ON_OPEN" = continue ]; then b="$(rp deps-block "$1")"
+  local b; [ "$DRY" = 1 ] && return 0   # a dry run writes nothing (deps-block writes Blocked lines)
+  if [ "$ON_OPEN" = continue ]; then b="$(rp deps-block "$1")"
     [ -n "$b" ] && { say "$NAME: blocked, a section they depend on is blocked: $b"; nlog "$NAME" "$REL" - blocked "depends: $b"; }; return 0; fi
   b="$(rp first-blocked "$1")"; [ -z "$b" ] && return 0
   say "$NAME: section $b is blocked ($(rp field "$1" "$b" blocked)) — the job stops there (On open findings: stop)"; nlog "$NAME" "$REL" "$b" stopped "blocked; On open findings: stop"; return 1; }
@@ -387,16 +392,20 @@ integ_tip() { git -C "$REPO" rev-parse --verify -q "refs/heads/$INTEG"; }
 integ_moved() {  # prints why and succeeds when the integration branch is not at the tip the runner last recorded (a commit outside the gate)
   local rec cur; rec="$(rp state "$SF" get "integ:$REL")"; [ -n "$rec" ] || return 1; cur="$(integ_tip)"
   [ "$cur" = "$rec" ] && return 1; echo "$INTEG moved outside the gate (now ${cur:0:12}, the runner recorded ${rec:0:12})"; return 0; }
-job_after() {  # after a session: only the runner merges and ships. Returns 1 when the job must stop.
-  local mr mg st rec why
-  if why="$(integ_moved)"; then rp set "$1" "$2" "Status=blocked" "Blocked=gate 1: $why"; say "$NAME: section $2 blocked — $why; the job stops"
-    nlog "$NAME" "$REL" "$2" gate-refused "$why"; return 1; fi
-  mr="$(rp field "$1" "$2" merge_ready)"; mg="$(rp field "$1" "$2" merged)"; st="$(rp field "$1" "$2" status)"; rec="$(rp state "$SF" get "merged:$REL#$2")"
-  if [ -n "$mg" ] && [ "$mg" != "$rec" ]; then   # the session wrote Merged itself: the runner never wrote it, so it does not count
-    rp set "$1" "$2" "Merged="; mg=""; nlog "$NAME" "$REL" "$2" gate-refused "the session wrote Merged: itself (removed)"
-    if [ -z "$mr" ]; then rp set "$1" "$2" "Status=blocked" "Blocked=gate 1: the session wrote Merged: and Status: $st itself (in a job only the runner merges and ships)"
-      say "$NAME: section $2 blocked — the session wrote its own Merged: line"; return 0; fi
-    rp set "$1" "$2" "Status=building"; st=building; fi
+job_forged() {  # job_forged <handoff> <sections shipped at run start, or -> — in a job only the runner writes Merged: and shipped.
+  # A Merged: line the runner did not record in its state is removed. A section that turned shipped during the run with no runner
+  # merge goes back to building (it has Merge-ready: the gate decides) or is blocked. With "-" (at start) only Merged: lines are checked.
+  local h="$1" s0=" $2 " n st mr mg rec why
+  while IFS="$TAB" read -r n st mr mg; do [ -n "$n" ] || continue; why=""
+    rec="$(rp state "$SF" get "merged:$REL#$n")"
+    if [ "$mg" != - ] && [ "$mg" != "$rec" ]; then rp set "$h" "$n" "Merged="; why="a session wrote Merged: $mg (the runner never merged it)"
+    elif [ "$2" != - ] && [ "$st" = shipped ] && [ "$mg" = - ] && [ -z "$rec" ]; then case "$s0" in *" $n "*) continue ;; esac
+      why="a session wrote Status: shipped (no runner merge)"; else continue; fi
+    if [ "$mr" != - ]; then rp set "$h" "$n" "Status=building" "Blocked="; else rp set "$h" "$n" "Status=blocked" "Blocked=gate 1: $why; in a job only the runner merges and ships"; fi
+    say "$NAME: section $n — $why: undone"; nlog "$NAME" "$REL" "$n" gate-refused "$why: undone"
+  done <<< "$(rp list "$h")"; }
+job_after() {  # after a session: the runner's gate, when the session wrote Merge-ready (job_forged already undid what it may not write)
+  local mr mg st; mr="$(rp field "$1" "$2" merge_ready)"; mg="$(rp field "$1" "$2" merged)"; st="$(rp field "$1" "$2" status)"
   if [ -n "$mr" ] && [ -z "$mg" ]; then job_gate "$1" "$2"; return 0   # a refused gate blocks the section, not the job
   elif [ "$st" = shipped ] && [ -z "$mg" ]; then rp set "$1" "$2" "Status=blocked" "Blocked=gate 1: Status shipped with no Merge-ready line (in a job only the runner ships)"
     nlog "$NAME" "$REL" "$2" gate-refused "shipped without Merge-ready"; fi; }

@@ -13,5 +13,14 @@ check 'job: unattended job, and the settings from AI_RELAY_*' 'grep -q "claude -
 check 'job: the deny list' 'grep -q -- "--disallowed-tools '"'"'Bash(git push:\*)'"'"' '"'"'Bash(supabase link:\*)'"'"' '"'"'Bash(supabase db push:\*)'"'"' '"'"'Bash(wrangler deploy:\*)'"'"' '"'"'Bash(eas:\*)'"'"' mcp__supabase mcp__expo mcp__claude_ai_GitHub_hub --output-format json" <<<"$line"'
 check 'dry run started nothing' '[ ! -f "$T/count" ] && ! g rev-parse -q --verify relay/j >/dev/null && grep -q "would create relay/j from main" "$T/out"'
 check 'dry run left state alone' '[ ! -f "$STATE/relay/repo.state" ]'
+# a job dry run never writes the handoff (verifier round 1): a Spec: none section, a dependent of a blocked one, a crash left a merge
+printf 'Mode: job\nVerify: true\nOn open findings: continue\n\n## 1. a\n- Branch: `feat/a`\nStatus: blocked\nBlocked: x\n\n## 2. b\n- Spec: none\n- Branch: `feat/b`\nStatus: approved\n' > "$J"
+g branch relay/j main; cp "$J" "$T/before"; relay --dry-run "$J"
+check 'job dry run: Spec: none and a blocked dependency leave the handoff as it was' 'cmp -s "$J" "$T/before"'
+printf 'Mode: job\nVerify: true\n\n## 1. a\n- Branch: `feat/a`\nStatus: building\n' > "$J"
+g switch -qc feat/a; echo x > "$R/x"; g add x; g commit -qm x; c="$(g rev-parse HEAD)"; g switch -q relay/j; g merge -q --no-ff -m "relay: merge section 1" feat/a; m="$(g rev-parse HEAD)"; g switch -q main
+printf 'Merge-ready: %s\n' "$c" >> "$J"; mkdir -p "$STATE/relay"; python3 -I "$bin/_relay.py" state "$STATE/relay/repo.state" set "pending:docs/tasks/j-handoff.md=1,$m"
+cp "$J" "$T/before"; relay --dry-run "$J"
+check 'job dry run after a crash: reports the merge it would record, writes nothing' 'cmp -s "$J" "$T/before" && grep -q "a real start records Merged: $m" "$T/out"'
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- runner output:"; cat "$T/out"; }
 exit "$fail"

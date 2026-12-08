@@ -29,7 +29,7 @@ REVIEW_SLICE=app codex-review recheck main > "$T/r4" 2>/dev/null   # app stamp s
 REVIEW_SLICE=server codex-review recheck main > "$T/r5" 2>/dev/null  # nothing changed since the server recheck: the stamp answers
 check 'an unchanged slice recheck answers from its stamp' 'head -1 "$T/r5" | grep -q "^REVIEWER: stamp"'
 L="$STATE/reviews.log"; tree="$(git rev-parse HEAD^{tree})"
-check 'log has 15 columns' '[ "$(awk -F"\t" "{print NF}" "$L" | sort -u)" = 15 ]'
+check 'log has 16 columns, the last one the base commit' '[ "$(awk -F"\t" "{print NF}" "$L" | sort -u)" = 16 ] && [ "$(cut -f16 "$L" | sort -u)" = "$(git rev-parse main)" ]'
 check 'log names the slices' '[ "$(cut -f11 "$L" | tr "\n" " ")" = "server app server app server " ]'
 check 'a focus review logs tier focus, a recheck tier normal, a stamp tier stamp' '[ "$(cut -f13 "$L" | tr "\n" " ")" = "focus focus normal normal stamp " ]'
 check 'log names the branch and the common dir' '[ "$(cut -f14 "$L" | sort -u)" = feat/x ] && [ "$(cut -f15 "$L" | sort -u)" = "$T/repo/.git" ]'
