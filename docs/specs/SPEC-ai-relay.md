@@ -1,6 +1,6 @@
 # SPEC: ai-relay (ai-night renamed, with the izysend runner's features)
 
-Status: approved (owner, 8 Dec 2026)
+Status: approved (owner, 8 Dec 2026). Revised after the Codex spec review of 8 Dec 2026 (REVISE, 9 P1, 1 P2, 1 P3, section 10).
 Plugin version: ai 0.23.0
 Branch: `claude/ai-relay` from `main` (dotfiles)
 
@@ -12,7 +12,7 @@ The izysend runner (`~/devs/izysend/run-v1.sh`, `weekly-guard.sh` and `reborn/cl
 
 This spec does three things:
 
-1. It renames `ai-night` to `ai-relay`. The tool runs for days, not only at night. Each fresh session passes the work to the next.
+1. It renames `ai-night` to `ai-relay`, at once and with no alias (owner, 8 Dec 2026). The tool runs for days, not only at night. Each fresh session passes the work to the next.
 2. It adds the four izysend features the owner chose on 8 Dec 2026, each with a setting.
 3. It keeps every `/ai:loop` stage in both modes. `/ai:loop … unattended` stays the one source of the stages. No job prompt copies them.
 
@@ -35,75 +35,111 @@ Each spec builds on its own branch from its base. Nothing merges. This is today'
 
 `ai-relay docs/tasks/<job>-handoff.md` where the handoff starts with a `Mode: job` header.
 
-A job is a handoff whose specs depend on each other. Each spec builds on a branch from the **integration branch**. After its gate passes (section 5.3), the session merges it into the integration branch with `git merge --no-ff`. The next spec then builds on it. The integration branch never merges into `main` and is never pushed. The owner reviews it and merges it.
+A job is a handoff whose specs depend on each other. Each spec builds on a branch from the **integration branch**. When the spec passes the merge gate (section 5.3), **the runner** merges it into the integration branch. The next spec then builds on it. The integration branch never merges into `Base` and is never pushed. The owner reviews it and merges it.
 
 Header lines of a job handoff (each one optional except `Mode`):
 
 | Line | Meaning | Default |
 | --- | --- | --- |
 | `Mode: job` | turns on job mode | spec mode |
-| `Integration: <branch>` | the branch specs merge into, created from `Base` if missing | `relay/<job>` |
-| `Base: <branch>` | where the integration branch starts | `main` |
+| `Integration: <branch>` | the branch specs merge into | `relay/<job>` |
+| `Base: <branch>` | where the integration branch starts, and the acceptance base of the receipts | `main` |
+| `Verify: <command>` | the full check the runner runs on each merge result, e.g. `pnpm verify` | none: the job refuses to start in job mode without it |
 | `Stop after: <n>` | the last section to build, then the final report | the last section |
-| `Plan specs: unattended` | a section with `Spec: none` gets its spec written by the session (section 5.4) | off: a section with no spec is `blocked` |
+| `Plan specs: unattended` | a section with `Spec: none` gets its spec written by the session (section 5.4) | off: such a section is `blocked` |
 | `Decide: <path>` | the rules a session uses for an undecided point, like izysend's section 4 table | none: an undecided point blocks the spec |
-| `Lock: push, hosted` | the lock (section 4.4) | `push, hosted` in job mode, off in spec mode |
+| `Lock: on` / `Lock: off` | the lock (section 4.4) | on in job mode, off in spec mode |
 | `On open findings: continue` | section 4.3 | `stop` |
 
 Each section of a job handoff can add `Depends on: <n>, <n>`. With no such line, a section depends on every section before it.
 
+**Integration branch checks**, by the runner before the first session:
+
+- `Integration` must differ from `Base`, and must not be `main`, `master`, `develop`, `production` or any branch that has an upstream. Otherwise the run refuses to start.
+- If the branch does not exist, the runner creates it from `Base`.
+- If it exists, `Base`'s tip must be its ancestor (`git merge-base --is-ancestor`), and every commit on it that is not on `Base` must be reachable from a section's recorded `Merged:` commit. Otherwise the run refuses to start and names the stray commits.
+
 ## 4. The four features
 
-Every setting has an environment variable. A handoff header line wins over the variable for that handoff. The `AI_NIGHT_*` names stop working (owner, 8 Dec 2026).
+Every setting has an `AI_RELAY_*` environment variable. A handoff header line wins over the variable for that handoff. The `AI_NIGHT_*` names stop working.
 
 ### 4.1 Limits and stop
 
 - **Any reset.** A Claude limit message pauses the run until its reset, whatever the distance. `AI_RELAY_MAX_WAIT` (seconds) stays as an opt-in cap, default 0 (no cap). Today the cap is 6 h and a later reset stops the run.
-- **One parser.** `limit_wait` in `_common.sh` reads a time of day only, so "resets Dec 12, 9am" reads as tomorrow. Replace it with `_limits.py reset`, which already reads dates. Add a test for "resets Dec 12, 9am (Africa/Casablanca)" and "resets 10:50pm (Africa/Casablanca)", the two forms in the izysend logs.
+- **One parser.** `limit_wait` in `_common.sh` reads a time of day only, so "resets Dec 12, 9am" reads as tomorrow. Replace it with `_limits.py reset`, which already reads dates. Add the two forms seen in the izysend logs to its tests: "resets Dec 12, 9am (Africa/Casablanca)" and "resets 10:50pm (Africa/Casablanca)".
 - **Weekly floor.** `AI_RELAY_WEEK_FLOOR=15` (percent of the week left, 0 = off). Before each session, and every 10 minutes while one runs, `ai-relay` reads `claude -p "/usage"` (the izysend guard's parser, moved into `_limits.py week`). Under the floor:
-  - It stops the running session (`AI_RELAY_WEEK_KILL=1`, default 1). A stopped session counts as `limit`, never as no progress.
-  - It writes `pause-until <epoch>` to its state file (`$STATE_DIR/relay/<repo>.state`) and sleeps until the reset plus 10 minutes.
-  - When `ai-relay` starts and finds a future `pause-until`, it says so and waits. So the pause survives a restart of the runner or the Mac.
+  - It stops the running session as in section 4.5 (`AI_RELAY_WEEK_KILL=1`, default 1). A stopped session counts as `limit`.
+  - It writes `pause_until` to the run's state file and sleeps until the reset plus 10 minutes.
+  - When `ai-relay` starts and finds a future `pause_until`, it says so and waits. So the pause survives a restart of the runner or the Mac.
   - With `--parallel 2`, one reading serves both groups, and both pause.
-- **Stop switch.** `touch <repo>/.relay-stop` (or `ai-relay --stop <repo>`) stops the run at the next session boundary. `ai-relay` renames it to `.relay-stop.done` when it stops, so a stale switch never blocks the next start. `.relay-stop*` goes in the repo's ignore list through `.git/info/exclude`. `--stop --now` also ends the running session.
+  - When `/usage` cannot be read, the run goes on and logs `week unknown`.
+- **Stop switch.** `touch <repo>/.relay-stop` (or `ai-relay --stop <repo>`) stops the run at the next session boundary. `ai-relay` renames it to `.relay-stop.done` when it stops, so a stale switch never blocks the next start. The runner adds `.relay-stop*` to `.git/info/exclude`. `--stop --now` also stops the running session, as in section 4.5.
 
-### 4.2 Progress by commits
+### 4.2 Progress by commits, and the caps
 
-- A session made progress when a Status line changed **or** a new commit exists: `git rev-list --branches --not <tips before the session>` is not empty. Deleted branches (from `ai-wt-clean`) are not progress.
-- A spec may span several sessions. `AI_RELAY_SESSIONS_PER_SPEC=3` caps them, so one spec costs at most 3 × `AI_RELAY_BUDGET` ($40 each). At the cap the session writes `Status: blocked` with the reason `session cap`.
+- A session made progress when a Status line changed **or** a new commit exists: `git rev-list --branches --not <branch tips before the session>` is not empty. Deleted branches (from `ai-wt-clean`) are not progress.
+- **The runner owns the counters.** Before it starts a session for a section, it writes `attempts += 1` for that section to the state file. The counters survive a restart of the runner.
+- `AI_RELAY_SESSIONS_PER_SPEC=3`: sessions that ended without a limit. `AI_RELAY_MAX_ATTEMPTS=5`: every session, limit-stopped ones included. At either cap **the runner** writes `Status: blocked` and `Blocked: session cap` in the section and goes on. So a spec costs at most `AI_RELAY_MAX_ATTEMPTS` × `AI_RELAY_BUDGET` ($40 by default), whatever the sessions write.
 - `AI_RELAY_IDLE=2`: stop the handoff after 2 sessions in a row with no progress. Today it is 1.
 - **Resume state.** The loop writes two lines in the spec's handoff section as it goes, and reads them first in a resumed session:
   - `Stage: 3 | 3b | 4 | 5`
-  - `Rounds: <n>` (Stage 5 fix rounds used so far, never reset)
-  A resumed session starts from that stage on the existing branch and worktree. It never starts Stage 5 again at round 0.
-- **Run notes.** The loop appends one line per finished step to `docs/tasks/<slug>-log.md`: date, stage, result, commit. A resumed session reads it, as izysend's build log.
+  - `Rounds: verify <n>; <slice> <n>; …` (fix rounds used so far, per slice, never reset)
+  A resumed session starts from that stage on the existing branch and worktree. It never starts a fix loop again at round 0.
+- **Run notes.** The loop appends one line per finished step to `docs/tasks/<slug>-log.md`: date, stage, result, commit. A resumed session reads it, as izysend's build log does.
+- **Reconcile first.** A resumed session first runs `git status` in the spec's worktree. It commits work that belongs to the current stage, or stashes it with a named stash, and logs which in the run notes.
 
 ### 4.3 Log and continue
 
-Today, after round 2 of Stage 5 with an open P0 or P1, the loop writes `Status: blocked` and stops. `ai-relay` then goes on to the next spec. The new setting changes two things:
+Today, after round 2 of Stage 5 with an open P0 or P1, the loop writes `Status: blocked` and stops, and `ai-night` goes on to the next spec.
 
-- `On open findings: continue` (or `AI_RELAY_ON_OPEN=continue`):
-  - The verifier (Stage 3b) gets the same two-round cap per spec. A failing verifier test that is still not fixed after round 2 stays as a skipped test (`test.todo`, `it.skip` or the language's equal) with a link to its entry. So the suite stays green.
-  - Open findings after the last round go to `docs/tasks/<batch>-open.md`: the finding, its level, the files, the failing test. P0 first.
-  - The spec still ends `Status: blocked` with the reason `open findings`. It is never `shipped`, and its receipt is never `accepted` until the owner merges it.
-- **Job mode:** a spec that ends blocked is not merged. With `continue`, the job goes on with every later section that does not depend on it (`Depends on:`). A section that depends on it becomes `blocked` with the reason `depends on <n>`. With `stop`, the job writes its final report and stops.
-- **No new status word.** The reason goes on a `Blocked: <reason>` line under `Status:`. `statuses()`, `left()` and `_receipts.py` need no change for this.
-- **Review slices.** A spec may list review slices:
-  ```
-  Review slices:
-  - server: apps/api packages/db | money, the ledger, who can read each column
-  - app: apps/mobile packages/ui | what the app stores and shows
-  ```
-  Stage 4 then runs one `codex-review diff <base> "<focus> Review only <paths>."` per slice, one after the other. Each slice gets its own two Stage 5 rounds. This is how izysend reviewed Plan 7 (about 20,000 lines), which one review could not finish.
+- **Open findings file.** Every finding still open after the last round goes to `docs/tasks/<batch>-open.md`, one entry per finding: section number, source (`verifier` or `review:<slice>`), level, files, the failing test, and `open`. P0 first. An entry becomes `resolved <commit>` only when a later round or the owner fixes it.
+- **Verifier findings stay findings.** A verifier failure still unfixed after its two rounds is an open entry, whatever Stage 4 says later. Its failing test stays in the branch as a failing test (Codex P3: a blocked branch never merges, so there is no reason to skip the test).
+- **A section with an open entry is never `shipped` or merged.** The runner checks the open findings file before any merge (section 5.3). The section ends `Status: blocked`, `Blocked: open findings`. Its receipt is never `accepted` until the owner merges it.
+- `On open findings: stop` (default): the handoff stops at the first such section, as today in job mode. In spec mode, `stop` and `continue` both go on to the next spec, as today.
+- `On open findings: continue` in job mode: **the runner** marks every section that depends on a blocked one `Status: blocked`, `Blocked: depends on <n>`, and goes on with the sections that do not.
+- **No new status word.** The reason goes on a `Blocked: <reason>` line under `Status:`. `statuses()` and `left()` need no change.
+
+**Review slices.** A spec may list review slices:
+
+```
+Review slices:
+- server: apps/api packages/db | money, the ledger, who can read each column
+- app: apps/mobile packages/ui | what the app stores and shows
+```
+
+- Stage 4 runs one `REVIEW_SLICE=<name> codex-review diff <base> "<focus> Review only <paths>."` per slice, one after the other. Each slice gets its own two Stage 5 rounds.
+- `codex-review` keys its stamp, its saved review and its round counter by branch **and** slice (`REVIEW_SLICE`, empty = today's single stamp). So a recheck of the server slice compares with the server review, never the app one.
+- **Final tree.** A slice's SHIP counts only for the tree it reviewed. If a later fix changes a file inside a slice's paths, that slice needs a recheck on the final tree. The recheck uses that slice's rounds. With none left, the section is blocked with `Blocked: open findings`.
+- `codex-review` adds the slice, the reviewed tree and the lane tier to its `reviews.log` line, so the runner can check the gate without trusting the session's words.
+
+This is how izysend reviewed Plan 7 (about 20,000 lines), which one review could not finish.
 
 ### 4.4 Long jobs and the lock
 
 - Job mode is section 3.2.
-- **Final report.** When every section up to `Stop after` is `shipped` (merged into the integration branch) or `blocked`, the last session writes `docs/tasks/<job>-report.md`, under two pages, with izysend's sections: run it, proven, faked or skipped, needs the owner, provisional decisions, blocked specs, next.
-- **Lock.** `ai-relay` starts every session of a locked handoff with `--disallowed-tools` built from `AI_RELAY_LOCK_DENY`. Default:
-  `Bash(git push:*) Bash(supabase link:*) Bash(supabase db push:*) Bash(wrangler deploy:*) Bash(eas:*) mcp__supabase mcp__expo mcp__claude_ai_GitHub_hub`
-  The lock edits no file in the repo. Today's loop rule "never push" stays as well.
-- **Receipts in job mode.** A merge into the integration branch is not acceptance. A receipt is `accepted` only when its tip is in the job's `Base` (the owner merged the integration branch), as today.
+- **Final report, by the runner.** When no section up to `Stop after` is `approved` or `building`, the runner starts one last session: `/ai:loop <handoff> unattended job report`. It writes `docs/tasks/<job>-report.md`, under two pages, with izysend's sections: run it, proven, faked or skipped, needs the owner, provisional decisions, blocked specs, next. It runs even when every section is blocked. If that session fails, the runner writes a short report itself from the handoff's Status and Blocked lines.
+- **The lock guards against mistakes by the agent, not against an attacker.** It has three layers, all set by the runner for the session and everything it starts:
+  1. **Tools:** `--disallowed-tools` from `AI_RELAY_LOCK_DENY`. Default: `Bash(git push:*) Bash(supabase link:*) Bash(supabase db push:*) Bash(wrangler deploy:*) Bash(eas:*) mcp__supabase mcp__expo mcp__claude_ai_GitHub_hub`.
+  2. **Git, for every child process:** `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` set `url.relay-locked://.pushInsteadOf` for `git@github.com:`, `ssh://` and `https://`. Any `git push`, from a script, a subagent or `grunt-run`, then fails. Fetch still works. No repo file changes.
+  3. **Credentials:** the session starts with `AI_RELAY_LOCK_UNSET` removed from its environment (default `GH_TOKEN GITHUB_TOKEN CLOUDFLARE_API_TOKEN SUPABASE_ACCESS_TOKEN EXPO_TOKEN`), and with `GH_CONFIG_DIR` set to an empty folder, so `gh` is signed out.
+  - **What it does not cover:** a tool whose login lives in the keychain or in its own config file (Supabase CLI, `wrangler` OAuth, `eas`), when it is called through a wrapper script such as `npm run deploy`. The handoff lists these in its report. Name them in the README.
+  - `ai-relay --smoke` gets a 4th question: does a subagent of a `claude -p` session started with `--disallowed-tools` also get the deny list?
+- **Receipts in job mode.** Each receipt stores `accept_base` (the job's `Base`) apart from `build_base` (the integration branch). A receipt is `accepted` only when its tip is in `accept_base`. A job receipt stays `pending` while its integration branch exists, and turns `rejected` only when that branch is deleted without a merge into `Base`, or after 30 days (`AI_RELAY_JOB_PENDING_DAYS`). Spec-mode receipts keep today's 7-day rule.
+
+### 4.5 Stopping a session cleanly
+
+This applies to the weekly floor and to `--stop --now`.
+
+- The runner starts each session in its own process group, and exports `AI_RELAY_RUN=<run id>`.
+- `ai-bg start` records `AI_RELAY_RUN` with each job it starts. `ai-bg stop --run <id>` (new) stops those jobs and their process groups.
+- To stop a session, the runner sends `TERM` to the group and runs `ai-bg stop --run <id>`. After 30 seconds it sends `KILL`. It waits until no process of the group or of those jobs is left, and only then releases the lock.
+- The next session reconciles the worktree first (section 4.2).
+
+### 4.6 Locks and state
+
+- The repo lock is a folder `lock-<repo>` with a file `pid` (the runner's PID and start time).
+- When the lock exists, the runner reads `pid`. If that process is gone, or its start time differs, the lock is stale: the runner logs it, removes it and takes it. Otherwise the start refuses, as today.
+- The state file `$STATE_DIR/relay/<repo>.state` holds `pause_until`, the per-section counters and the run id. The runner writes it to a temporary file and renames it, so a crash never leaves half a file.
 
 ## 5. Parity with `/ai:loop`
 
@@ -118,15 +154,15 @@ Both modes start every session with `claude -p "/ai:loop <handoff> unattended"`.
 | `ai-wt-clean` before Stage 3 | kept | kept |
 | Stage 3 build by the `implementer`, cheap lane | kept | kept |
 | Stage 3b verifier, and when it runs | kept | kept |
-| Stage 3b failing tests | kept: fixed by the implementer | changed with `continue`: two rounds, then logged (4.3) |
+| Stage 3b failing tests | kept, plus the two-round cap and the open findings file (4.3) | the same |
 | Stage 4 Codex review, focus and tier rule | kept, plus review slices (4.3) | kept, plus review slices |
-| Stage 5, at most two rounds | kept, with `Rounds:` across sessions (4.2) | kept, per slice |
+| Stage 5, at most two rounds | kept, per slice, with `Rounds:` across sessions (4.2) | the same |
 | Exit 75 fallback to the `reviewer` agent, `REVIEWER:` line | kept | kept, but a fallback, `free` or `downgraded` review is not the merge gate (5.3) |
 | Review notes in `docs/tasks/review-notes/<branch>.md` | kept | kept |
 | `ADVISOR:` lines of the implementer and verifier | kept | kept |
 | Main-session advisor | none (`claude -p`) | none (`claude -p`) |
 | Patterns and gotchas lines | kept: proposed in the report, added only on the owner's yes | kept, the same way |
-| Never merge | kept | changed: local merge into the integration branch only, never `main` |
+| Never merge | kept | changed: the runner merges into the integration branch only (5.3) |
 | Never push or deploy | kept, and the lock when set | kept, and the lock on by default |
 | Report and handoff section update | kept | kept, plus the final report (4.4) |
 | Archive on merge | kept: when the owner merges | kept: when the owner merges the integration branch |
@@ -136,15 +172,18 @@ Both modes start every session with `claude -p "/ai:loop <handoff> unattended"`.
 
 izysend set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` to 3 h and let the implementer run in the background. `AI_RELAY_BG_WAIT` (milliseconds, default 0) sets that variable for each session. At 0 the unattended rule "subagents in the foreground" stays. Above 0, the loop may run the implementer in the background and wait on it. Default 0 keeps today's behaviour.
 
-### 5.3 Merge gate in job mode
+### 5.3 Merge gate in job mode (the runner's)
 
-A spec merges into the integration branch only when all of these hold:
+The session does not merge. When it believes a spec is done, it writes `Merge-ready: <commit>` in the section and ends. The runner then checks, in this order, and merges only if all hold:
 
-- Stage 4 (every slice) ended at SHIP from Codex itself, on its normal or focus tier.
-- The full test suite passes on the spec branch.
-- The handoff section names the merge commit.
+1. `<commit>` is the tip of the section's branch, and the integration branch's tip is its ancestor or can merge with it.
+2. For each review slice (or the one review when the spec has none), `reviews.log` has a Codex answer with verdict SHIP, on the normal or focus tier (not `free`, `fallback` or `downgraded`), for this repo, this slice and a reviewed tree equal to `<commit>`'s tree.
+3. The open findings file has no `open` entry for the section.
+4. In a temporary worktree of the integration branch, `git merge --no-ff --no-commit <commit>` has no conflict, and the `Verify:` command passes there. A run that reports zero tests counts as a failure.
 
-A review by the fallback, a `free` or `downgraded` lane, a timeout or exit 75 is not the gate. The session writes `Blocked: no Codex review` and the job treats the spec as in 4.3.
+Then the runner commits the merge, moves the integration branch to it, and writes `Merged: <merge commit>` and `Status: shipped` in the section. If any check fails, the runner writes `Status: blocked` and `Blocked: gate <check number>: <reason>`, and leaves the integration branch as it was.
+
+**Crash recovery.** On start, for each section with `Merge-ready:` but no `Merged:`, the runner checks whether `<commit>` is already in the integration branch. If so, it records the merge commit and `Status: shipped`. If not, it runs the gate again.
 
 ### 5.4 Unattended planning (opt-in)
 
@@ -161,7 +200,7 @@ Without the opt-in such a section is `blocked` with the reason `needs a spec`.
 - `bin/ai-night` → `bin/ai-relay`. `ai-night` is removed at once, with no alias (owner, 8 Dec 2026).
 - Keep every subcommand: `--smoke`, `--report`, `--receipts [--days N] [--backfill]`, `--audit`, `--parallel`, `--max-specs`, `--dry-run`. Add `--stop`.
 - Keep the settings `MODEL`, `EFFORT`, `PERMISSION`, `MAX_TURNS`, `AUTOCOMPACT` and `BUDGET` with their defaults, under `AI_RELAY_*` names.
-- State: `$STATE_DIR/night.log` → `relay.log`, `$STATE_DIR/night/` → `relay/`, lock folders `lock-<repo>` move with it. `ai-relay` moves them once, on its first start, if the new names do not exist.
+- State: `$STATE_DIR/night.log` → `relay.log`, `$STATE_DIR/night/` → `relay/`. `ai-relay` moves them once, on its first start, if the new names do not exist. Old lock folders have no `pid` file, so they count as stale (section 4.6).
 - Receipts: `~/devs/.ai-night/receipts` → `~/devs/.ai-relay/receipts`. Move the 26 Oct and 11 Nov folders once, then remove `~/devs/.ai-night`.
 - Text: update `ai-night` in these dotfiles files: `README.md` (section "Unattended nights" → "Unattended runs"), `aliases.zsh`, `ai/bin/_common.sh`, `_receipts.py`, `ai-bg`, `grunt-run`, `mobile-setup`, `evals/receipts-base.sh`, `skills/loop/SKILL.md`, `skills/test-audit/SKILL.md`. Changelog entries of old versions keep the old name.
 - Hub (a separate PR): `lab/prompts/efficiency-pass.md` line 27 and the current rules in `lab/decisions.md` (lines 47 and 59). Old notes, batches and backlog Done items keep the old name.
@@ -172,19 +211,58 @@ Without the opt-in such a section is `blocked` with the reason `needs a spec`.
 - An API-key lane when a plan limit stops a run (backlog item).
 - Running on the home server (backlog item).
 - A Rex window per run. `ai-relay` runs where it is started.
+- A lock that also stops an agent that tries to get around it.
 
 ## 8. Done means
 
-1. `ai-relay --dry-run` on a spec handoff and on a job handoff prints the `claude -p` command for the first spec, with `unattended` (and `job`), the model, effort, permission, budget and, for the job, the `--disallowed-tools` list.
-2. No file in dotfiles names `ai-night` or `AI_NIGHT_` outside the changelog entries of old versions, and `command -v ai-night` finds nothing after the plugin reloads.
+Every runner item is proven by a test under `evals/` with a fake `claude` on PATH. The fake does only what a session could do: edit files, commit, write handoff lines. It never merges.
+
+1. `ai-relay --dry-run` on a spec handoff and on a job handoff prints the `claude -p` command for the first spec, with `unattended` (and `job`), the model, effort, permission, budget, and for the job the `--disallowed-tools` list.
+2. In dotfiles code, skills, `aliases.zsh` and the README outside its changelog, nothing names `ai-night` or `AI_NIGHT_`. `docs/specs/` and old changelog entries are exempt. `command -v ai-night` finds nothing after the plugin reloads.
 3. `_limits.py reset` returns the right epoch for "resets Dec 12, 9am (Africa/Casablanca)", "resets 10:50pm (Africa/Casablanca)" and "usage limit reached|<epoch>". `limit_wait` is gone and nothing calls it.
-4. With a fake `claude` on PATH that prints a limit message with a reset 2 days away, `ai-relay` waits (it does not stop) when `AI_RELAY_MAX_WAIT=0`.
-5. With a fake `/usage` reading under the floor, `ai-relay` writes `pause-until`, and a second `ai-relay` start on the same repo waits until that time.
+4. A fake limit message with a reset 2 days away makes `ai-relay` wait, not stop, when `AI_RELAY_MAX_WAIT=0`.
+5. A fake `/usage` under the floor makes `ai-relay` stop the session, its child process and an `ai-bg` job it started, and write `pause_until`. A runner killed with `KILL` during the pause, then started again, finds its stale lock, removes it, and waits until `pause_until`.
 6. `.relay-stop` stops the run at the next boundary and is renamed `.relay-stop.done`. A second start runs.
-7. With a fake `claude` that commits but changes no Status line, the run counts progress. It stops after `AI_RELAY_SESSIONS_PER_SPEC` sessions with `Blocked: session cap`. A session that only deletes a branch is not progress.
-8. The loop skill text has the `Stage:` and `Rounds:` lines, the run-notes log, the `On open findings` rule, review slices, job mode with the merge gate (5.3), and unattended planning (5.4). The parity table in 5.1 holds line by line against the new skill text: the verifier checks each row.
-9. Job mode on a throwaway repo with 2 sections, using a fake `claude` that writes `Status: shipped` and a merge commit: section 2's branch starts from the integration branch after section 1's merge, and `main` is unchanged.
-10. A receipt from a job run reads `pending`, not `accepted`, until its tip is in `Base`.
-11. `ai-relay --receipts --days 60` lists the 26 Oct and 11 Nov runs from the moved folder.
-12. `ai-relay --smoke` passes its 3 questions on this Mac.
-13. The tests run under `evals/` with the existing receipts eval, and all pass.
+7. A fake session that commits but changes no Status line counts as progress. After `AI_RELAY_SESSIONS_PER_SPEC` such sessions, the runner writes `Blocked: session cap`. A session that only deletes a branch is not progress. A fake session that never writes anything still stops at `AI_RELAY_MAX_ATTEMPTS`.
+8. `codex-review` with `REVIEW_SLICE=server` then `REVIEW_SLICE=app` keeps two stamps. A server `recheck` compares with the server review.
+9. Job mode, 3 sections, on a throwaway repo:
+   - a section with all gate evidence merges, and section 2's branch starts from the integration branch after that merge. `Base` is unchanged.
+   - the gate refuses, each with its own `Blocked: gate <n>` reason: no SHIP in `reviews.log`, a `free` lane SHIP, a SHIP for an older tree, an `open` entry, a failing `Verify:` command, a `Verify:` that runs zero tests.
+   - with `continue`, a section that depends on a blocked one is blocked with `depends on`, and an independent one still runs.
+   - a runner killed after the merge commit but before the handoff update records `Merged:` on the next start, and does not merge twice.
+   - when every section is blocked, the final report is still written.
+   - `Integration: main`, and an integration branch with a stray commit, both refuse to start.
+10. With the lock on, `git push`, `bash -c 'git push'` and `gh auth status` all fail inside a fake session, and `git fetch` works.
+11. A job receipt reads `pending`, not `accepted`, after the local merge, still `pending` at 8 days, and `accepted` once its tip is in `Base`.
+12. The loop skill text has the `Stage:`, `Rounds:` and `Merge-ready:` lines, the run notes, the reconcile step, the open findings file, review slices, job mode and unattended planning (5.4). The verifier checks the table in 5.1 row by row against the new skill text.
+13. `ai-relay --receipts --days 60` lists the 26 Oct and 11 Nov runs from the moved folder.
+14. `ai-relay --smoke` passes its 4 questions on this Mac.
+15. Every eval under `evals/` passes.
+
+## 9. Build order
+
+1. `_limits.py` reset tests and `week`, `limit_wait` removed.
+2. `codex-review` slices and the richer `reviews.log` line.
+3. `ai-bg` run ids and `stop --run`.
+4. `ai-relay`: rename, state and locks, limits and stop, progress and caps, the lock.
+5. `ai-relay`: job mode, the merge gate, the final report.
+6. `_receipts.py`: `accept_base`, job aging.
+7. Loop skill text, README, the other renamed files.
+
+## 10. Codex spec review, 8 Dec 2026
+
+Reviewer: codex (gpt-6-astra). Verdict: REVISE. Every finding was folded in:
+
+| Finding | Where it went |
+| --- | --- |
+| P1 review slices share one stamp | 4.3 (slice-keyed stamps, final-tree rechecks), Done 8 |
+| P1 stale locks block the resume | 4.6, Done 5 |
+| P1 stopping a session leaves its workers running | 4.5, Done 5 |
+| P1 integration branch checks and merge recovery | 3.2, 5.3, Done 9 |
+| P1 receipts use the wrong base | 4.4 (`accept_base`, job aging), Done 11 |
+| P1 the session cap relies on the session | 4.2 (runner-owned counters, `MAX_ATTEMPTS`), Done 7 |
+| P1 verifier failures can lose their status | 4.3 (open entries block the gate), 5.3 check 3 |
+| P1 the lock leaves other routes open | 4.4 (three layers, named limits), 7, Done 10 |
+| P1 tests bypass the gate, no final report path | 5.3 (runner-owned gate), 4.4 (runner-owned report), Done 9 |
+| P2 the rename check contradicts the spec | Done 2 (scoped) |
+| P3 skipping failing tests adds bookkeeping | 4.3 (failing tests stay failing on the blocked branch) |
