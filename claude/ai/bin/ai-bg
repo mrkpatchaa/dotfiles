@@ -19,6 +19,9 @@ case "${1:-}" in
     [ $# -ge 4 ] && [ "$3" = "--" ] || { echo "usage: ai-bg start <name> -- <command…>" >&2; exit 64; }
     k="$(key "$2")"; shift 3
     if [ -f "$BG/$k.pid" ] && [ ! -f "$BG/$k.rc" ] && kill -0 "$(cat "$BG/$k.pid")" 2>/dev/null; then echo "ai-bg: $k is already running (pid $(cat "$BG/$k.pid"))" >&2; exit 1; fi
+    # an old job whose leader is done but whose process group still has processes keeps its tracking files, so `stop` can still find them
+    if [ -f "$BG/$k.pid" ] && kill -0 -- "-$(cat "$BG/$k.pid")" 2>/dev/null; then
+      echo "ai-bg: $k ended, but its process group $(cat "$BG/$k.pid") still runs: stop it first (ai-bg stop --run <id>, or kill -- -$(cat "$BG/$k.pid"))" >&2; exit 1; fi
     rm -f "$BG/$k.out" "$BG/$k.rc" "$BG/$k.pid" "$BG/$k.run"
     printf '%s\n' "$PWD" > "$BG/$k.cwd"
     [ -n "${AI_RELAY_RUN:-}" ] && printf '%s\n' "$AI_RELAY_RUN" > "$BG/$k.run"

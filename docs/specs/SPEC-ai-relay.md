@@ -131,7 +131,7 @@ This is how izysend reviewed Plan 7 (about 20,000 lines), which one review could
 This applies to the weekly floor and to `--stop --now`.
 
 - The runner starts each session in its own process group, and exports `AI_RELAY_RUN=<run id>`.
-- `ai-bg start` records `AI_RELAY_RUN` with each job it starts. `ai-bg stop --run <id>` (new) stops those jobs and their process groups. A job counts while its process group lives, also when its first process has exited.
+- `ai-bg start` records `AI_RELAY_RUN` with each job it starts. `ai-bg stop --run <id>` (new) stops those jobs and their process groups. A job counts while its process group lives, also when its first process has exited. `ai-bg start` refuses a name whose old job's group still lives, so its tracking files are never replaced while its processes run.
 - To stop a session, the runner sends `TERM` to the group and runs `ai-bg stop --run <id>`. After 30 seconds it sends `KILL`. It waits until no process of the group or of those jobs is left, and only then releases the lock. After every session that ends on its own, with or without the lock, the runner stops what is left of its group and of its run's `ai-bg` jobs the same way, so nothing of one session runs beside the next (review round 3; a resumed session starts its review again).
 - The next session reconciles the worktree first (section 4.2).
 
@@ -140,7 +140,7 @@ This applies to the weekly floor and to `--stop --now`.
 - The repo lock is a folder `lock-<repo>` with a file `pid` (the runner's PID and start time).
 - When the lock exists, the runner reads `pid`. If that process is gone, or its start time differs, the lock is stale: the runner logs it, removes it and takes it. Otherwise the start refuses, as today.
 - The runner replaces a stale lock under a short mutex folder `lock-<repo>.take` and reads `pid` again there, so two starters on one stale lock never both run. A mutex left by a starter that died makes the next start refuse and name the folder to delete (fail closed). A runner removes only a lock whose `pid` holds its own PID and start time.
-- The lock folder also holds the run id and the process group of the running session or Verify. A runner that takes over a stale lock stops that group (unless the machine restarted since) and that run's `ai-bg` jobs before its first session.
+- The lock folder also holds the run id and the process group of the running session or Verify. A runner that takes over a stale lock stops that group (unless the machine restarted since) and that run's `ai-bg` jobs before its first session. The stale lock's records move to `lock-<repo>.orphans/` and stay there until that cleanup worked, so a takeover stopped by a signal leaves them for the next start. Every start retries them and refuses to run while one of their groups still lives. When the runner cannot write its pid, its run id or a process-group record into the lock, it does not start, or it stops the session and the run (fail closed).
 - The state file `$STATE_DIR/relay/<repo>.state` holds `pause_until`, the per-section counters and the run id. The runner writes it to a temporary file and renames it, so a crash never leaves half a file.
 
 ## 5. Parity with `/ai:loop`
