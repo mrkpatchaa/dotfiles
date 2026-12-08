@@ -103,12 +103,16 @@ EOF
   say "$NAME: week ${u}% used, under the ${FLOOR}% floor — pausing until $(fmt_clock "$WEEK_PAUSE")"
   nlog "$NAME" "$REL" - week-pause "${u}% used; until $(fmt_clock "$WEEK_PAUSE")"
   rp state "$SF" set "pause_until=$WEEK_PAUSE"; printf '%s\n' "$WEEK_PAUSE" > "$RD/week.pause"; return 0; }
+shared_pause() {  # the pause another group wrote (--parallel 2: one reading, both pause), unless this run already waited it out
+  local g d; g="$(cat "$RD/week.pause" 2>/dev/null)"; d="$(rp state "$SF" get pause_done)"
+  [ "${g:-0}" -gt "$(now)" ] 2>/dev/null && [ "${g:-0}" -gt "${d:-0}" ] 2>/dev/null && echo "$g"; }
+paused_out() { rp state "$SF" set "pause_until=" "pause_done=$1"; }
 pause_wait() {  # the pause survives a restart: the run's own pause_until, or the shared one another group wrote
-  local p g; p="$(rp state "$SF" get pause_until)"; g="$(cat "$RD/week.pause" 2>/dev/null)"; p="${p:-0}"; [ "${g:-0}" -gt "$p" ] 2>/dev/null && p="$g"
+  local p g; p="$(rp state "$SF" get pause_until)"; g="$(shared_pause)"; p="${p:-0}"; [ "${g:-0}" -gt "$p" ] 2>/dev/null && p="$g"
   [ "$p" -gt "$(now)" ] 2>/dev/null || return 0
   nlog "$NAME" "$REL" - paused "until $(fmt_clock "$p")"
   wait_until "$p" "$NAME: weekly pause" || return 1
-  rp state "$SF" set "pause_until="; return 0; }
+  paused_out "$p"; return 0; }
 
 # --- one session (4.5): its own process group, AI_RELAY_RUN exported; stopped with TERM, ai-bg stop --run, then KILL ----------------------
 SPID=""; STOPPED=""
@@ -152,6 +156,7 @@ run_session() {  # run_session <prompt>: sets RC, STOPPED (week | stop-now | "")
   while kill -0 "$SPID" 2>/dev/null; do
     sleep "$TICK" & wait $!
     if stop_now_asked; then stop_session stop-now; break; fi
+    if [ "$FLOOR" != 0 ] && [ "$WEEK_KILL" = 1 ] && WEEK_PAUSE="$(shared_pause)" && [ -n "$WEEK_PAUSE" ]; then stop_session week; break; fi
     if [ "$FLOOR" != 0 ] && [ $(( $(now) - last )) -ge "$WEEK_EVERY" ]; then last="$(now)"
       if week_low; then if [ "$WEEK_KILL" = 1 ]; then stop_session week; break; else STOPPED=week-after; fi; fi; fi
   done
@@ -190,6 +195,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
   [ "$DRY" = 1 ] || pause_wait || why=stopped
   while [ -z "$why" ]; do
     if stop_asked; then take_stop; say "$NAME: .relay-stop found — stopping (renamed .relay-stop.done)"; nlog "$NAME" "$REL" - stopped ".relay-stop"; why=stopped; break; fi
+    [ "$DRY" = 1 ] || pause_wait || continue
     [ -n "$JOB" ] && { job_boundary "$h" || { why=blocked; break; }; }
     at="$(rp target "$h")"
     if [ -z "$at" ]; then say "$NAME: no spec left in $REL ($(statuses "$h"))"; nlog "$NAME" "$REL" - done "$(statuses "$h")"; why=done; break; fi
@@ -200,7 +206,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
       nlog "$NAME" "$REL" "$at" blocked "session cap: attempts ${att:-0}/$MAX_ATT, sessions ${ses:-0}/$PER_SPEC"; continue; fi
     [ -n "$JOB" ] && { job_target "$h" "$at" || continue; }
     if [ "$DRY" != 1 ] && week_low; then
-      wait_until "$WEEK_PAUSE" "$NAME: weekly pause" || continue; rp state "$SF" set "pause_until="; continue; fi
+      wait_until "$WEEK_PAUSE" "$NAME: weekly pause" || continue; paused_out "$WEEK_PAUSE"; continue; fi
     prompt="/ai:loop $REL unattended${JOB:+ job}"
     if [ "$DRY" = 1 ]; then RUN=dry-run; session_cmd "$prompt"; say "dry run, section $at: $(show_cmd)"; why=dry; break; fi
     before="$(statuses "$h")"; hb="$(heads "$REPO")"; n=$(( n + 1 )); N="$n"
@@ -218,7 +224,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
     [ -n "$(git -C "$REPO" rev-list --branches -n 1 --not $hb -- 2>/dev/null)" ] && progress="${progress:+$progress+}commits"
     case "$STOPPED" in
       week|week-wait) nlog "$NAME" "$REL" "$n" limit "${sec}s; weekly floor; ${progress:-no progress}"; rcpt "$OUT" "$REPO" "$h" "$n" limit "$sec" "$before" "$after"
-        wait_until "$WEEK_PAUSE" "$NAME: weekly pause" || continue; rp state "$SF" set "pause_until="; continue ;;
+        wait_until "$WEEK_PAUSE" "$NAME: weekly pause" || continue; paused_out "$WEEK_PAUSE"; continue ;;
       stop-now) nlog "$NAME" "$REL" "$n" stopped "--stop --now after ${sec}s"; rcpt "$OUT" "$REPO" "$h" "$n" limit "$sec" "$before" "$after"; continue ;;
     esac
     e="$(rp limit "$OUT" "$ERR" "$RC")"
