@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Check (0.23.1): a job's header lines that could loosen the gate or widen the run (Verify, Base, Integration, Mode, On open findings,
 # Plan specs, Stop after, Decide) are pinned at its first start. Each case fails on 9d9984b.
+#   0 a handoff with no Verify: line is refused at start (fails on ac6a00d, where an absent line read as "none")
 #   1 a later start refuses a handoff whose Verify:, Integration:, Stop after: or Decide: line changed, naming the line; `--repin` lets it start
 #   2 a session that changes Verify:, sets On open findings: continue or Plan specs: unattended, or removes Mode: job gets its section
 #     blocked, naming the line, and nothing merges; a later start of the handoff with no Mode: line refuses
@@ -14,6 +15,10 @@ job() {  # a one-section job whose session does nothing (no progress: the run st
 sessions() { cat "$T/calls" 2>/dev/null | grep -c "unattended job --model"; }
 hset() { sed -i '' "s|^$1: .*|$1: $2|" "$H"; }
 
+# 0) no Verify: line: refused at start (an absent line must not read as a value)
+job; sed -i '' '/^Verify: /d' "$H"; relay "$H"
+check '0) a job handoff with no Verify: line is refused at start' 'grep -q "no Verify: line (the merge gate needs the full check command)" "$T/out" && [ ! -f "$T/calls" ]'
+
 # 1) a changed Verify: line at a later start
 job; AI_RELAY_IDLE=1 relay "$H"
 check 'fixture: the first start ran one session' '[ "$(sessions)" = 1 ]'
@@ -24,9 +29,9 @@ check "1) after ai-relay --repin the start runs again ($(sessions) sessions)" '[
 printf 'Integration: relay/other\n%s\n' "$(cat "$H")" > "$H"; AI_RELAY_IDLE=1 relay "$H"
 check '1) an Integration: line added later refuses the start too' '[ "$(sessions)" = 2 ] && grep -q "Integration: line changed" "$T/out"'
 
-for v in 'Stop after:1' 'Decide:docs/decide.md'; do
+for v in 'Stop after:1' 'Decide:docs/decide.md' 'Decide:none'; do
   job; AI_RELAY_IDLE=1 relay "$H"; printf '%s: %s\n%s\n' "${v%%:*}" "${v#*:}" "$(cat "$H")" > "$H"; AI_RELAY_IDLE=1 relay "$H"
-  check "1) a ${v%%:*}: line added later refuses the start ($(sessions) session(s))" '[ "$(sessions)" = 1 ] && grep -q "${v%%:*}: line changed" "$T/out"'
+  check "1) a ${v%%:*}: ${v#*:} line added later refuses the start ($(sessions) session(s))" '[ "$(sessions)" = 1 ] && grep -q "${v%%:*}: line changed" "$T/out"'
 done
 
 # 2) a session edits a pinned line and writes Merge-ready

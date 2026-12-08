@@ -439,28 +439,29 @@ jfatal() { JFATAL="$1"; say "$NAME: $1 — the run stops"; nlog "$NAME" "$REL" -
 # changes one gets its section blocked. Only the owner changes them: `ai-relay --repin <handoff>`. (Lock: is pinned on its own, 4.4.)
 PINS="Verify Base Integration Mode OnOpen PlanSpecs StopAfter Decide"
 pin_line() { case "$1" in OnOpen) echo "On open findings" ;; PlanSpecs) echo "Plan specs" ;; StopAfter) echo "Stop after" ;; *) echo "$1" ;; esac; }
-job_hval() {  # job_hval <handoff> <pin>: the value the runner acts on; "none" when the line is absent and has no default
+job_hval() {  # job_hval <handoff> <pin>: the value the runner acts on; empty when the line is absent and has no default
   local v; v="$(rp header "$1" "$(pin_line "$2")")"
   case "$2" in
     Base) v="${v:-main}" ;; Integration) v="${v:-relay/$JOBN}" ;; Mode) v="$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" ;;
     OnOpen) case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in continue*) v=continue ;; stop*) v=stop ;; *) v="" ;; esac ;;
     PlanSpecs) case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in unattended*) v=unattended ;; *) v="" ;; esac ;;
     StopAfter) v="$(printf '%s' "$v" | sed -n 's/[^0-9]*\([0-9][0-9]*\).*/\1/p')" ;;
-  esac; printf '%s\n' "${v:-none}"; }
+  esac; printf '%s\n' "$v"; }
 job_pin() {  # job_pin <handoff>: record the lines at the first start; refuse a later start when one differs. Keeps the values in PIN_<pin>
+  # A record is "=" + the value, so an absent line ("=") never reads as a missing record or as any real value.
   local k v r
   for k in $PINS; do v="$(job_hval "$1" "$k")"; r="$(rp state "$SF" get "pin:$k:$REL")"
-    if [ -z "$r" ]; then [ "$DRY" = 1 ] || rp state "$SF" set "pin:$k:$REL=$v" || { jrefuse "could not record the $(pin_line "$k"): line in $SF"; return 1; }
-    elif [ "$r" != "$v" ]; then
-      jrefuse "the handoff's $(pin_line "$k"): line changed since the job's first start (recorded \"$r\", now \"$v\"). If you changed it, run: ai-relay --repin $1"; return 1; fi
+    if [ -z "$r" ]; then [ "$DRY" = 1 ] || rp state "$SF" set "pin:$k:$REL==$v" || { jrefuse "could not record the $(pin_line "$k"): line in $SF"; return 1; }
+    elif [ "$r" != "=$v" ]; then
+      jrefuse "the handoff's $(pin_line "$k"): line changed since the job's first start (recorded \"${r#=}\", now \"$v\"). If you changed it, run: ai-relay --repin $1"; return 1; fi
     eval "PIN_$k=\$v"; done; }
 job_pins_changed() {  # job_pins_changed <handoff>: prints which pinned line a session changed (against the values this run uses)
   local k v p; for k in $PINS; do v="$(job_hval "$1" "$k")"; eval "p=\${PIN_$k-}"
     [ "$v" = "$p" ] || { echo "the session changed the handoff's $(pin_line "$k"): line (the runner keeps \"$p\")"; return 0; }
   done; return 1; }
 job_unpinned() {  # job_unpinned <handoff>: a start in spec mode of a handoff that was pinned as a job (a session removed Mode: job)
-  local r; r="$(rp state "$SF" get "pin:Mode:$REL")"; [ -n "$r" ] && [ "$r" != "$(job_hval "$1" Mode)" ] || return 1
-  say "$NAME: refused — the handoff's Mode: line changed since the job's first start (recorded \"$r\"). If you changed it, run: ai-relay --repin $1"
+  local r; r="$(rp state "$SF" get "pin:Mode:$REL")"; [ -n "$r" ] && [ "$r" != "=$(job_hval "$1" Mode)" ] || return 1
+  say "$NAME: refused — the handoff's Mode: line changed since the job's first start (recorded \"${r#=}\"). If you changed it, run: ai-relay --repin $1"
   nlog "$NAME" "$REL" - refused "Mode: line changed"; return 0; }
 repin() {  # repin <handoff>: forget the pinned lines; the next start records the handoff's current ones
   local h r n k; [ -f "${1:-}" ] || { say "--repin: name a job handoff file"; return 64; }
