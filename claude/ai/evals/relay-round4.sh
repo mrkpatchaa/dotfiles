@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Check (0.23.0, review round 4 of SPEC-ai-relay): each case fails on 39b0127.
+# Check (0.23.0, review round 4 of SPEC-ai-relay): R4-1 to R4-3 fail on 39b0127, R4-4 on 8d78f49.
 #   R4-1 `ai-bg start` never replaces the tracking files of an old job whose process group still runs (its leader exited)
 #   R4-2 a takeover stopped by a signal while it cleans up after a dead runner: the next start finishes that cleanup before its session
 #   R4-3 a lock record that cannot be written (the session's process group) stops the session and the run (fail closed)
+#   R4-4 a runner killed between starting a session and recording its group: the next start still stops that session (fails on 8d78f49)
 # Fake claude and (R4-3) ps; no model call. Run: bash claude/ai/evals/relay-round4.sh  (exit 0 = pass)
 set -uo pipefail
 . "$(dirname "$0")/lib/sandbox.sh"; . "$(dirname "$0")/lib/relay.sh"
@@ -44,6 +45,24 @@ exec /bin/ps "\$@"
 SH
 chmod +x "$FAKE/ps"; relay "$H"; rc=$?; rm -f "$FAKE/ps"
 check "R4-3: a lock record that cannot be written stops the session and the run (exit $rc, $(status_of 1))" '[ "$(status_of 1)" = approved ] && [ "$rc" != 0 ] && grep -q "could not record the session" "$T/out"'
+
+# R4-4: KILL the runner after it started a session and before the session's group is recorded. A fake ps stalls at that point: on the
+# old code the runner records the group after the launch (the session already runs); now the launcher records it before the command runs.
+new_repo; spec_handoff 1; rm -f "$T/started" "$T/in-gap"; rm -rf "$T/gap-once"
+printf '%s\n' '"$EVAL_T/linger" & echo started > "$EVAL_T/started"; "$EVAL_T/linger"' > "$T/session.1.sh"
+printf '%s\n' '. "$EVAL_T/helpers.sh"; commit_on feat/s1 built; set_status 1 shipped' > "$T/session.2.sh"
+cat > "$FAKE/ps" <<SH
+#!/bin/sh
+[ -d "$L" ] && mkdir "$T/gap-once" 2>/dev/null && { touch "$T/in-gap"; sleep 5; }
+exec /bin/ps "\$@"
+SH
+chmod +x "$FAKE/ps"; ai-relay "$H" > "$T/out1" 2>&1 & r=$!
+upto 20 '[ -f "$T/in-gap" ]'; kill -KILL "$r"; wait "$r" 2>/dev/null; rm -f "$FAKE/ps"
+upto 20 '[ -f "$T/started" ]'
+check 'R4-4 fixture: the runner died in the gap and its session runs' '[ -f "$T/started" ] && lingering && ! kill -0 "$r" 2>/dev/null'
+relay "$H"
+check "R4-4: the next start stops that session before its own ($(pgrep -f "$T/linger" | wc -l | tr -d ' ') left, $(status_of 1))" '! lingering && [ "$(status_of 1)" = shipped ] && [ "$(cat "$T/count")" = 2 ]'
+pkill -f "$T/linger"
 
 [ "$fail" = 0 ] && echo "PASS" || { echo "--- last runner output:"; cat "$T/out"; echo "--- out2:"; cat "$T/out2" 2>/dev/null; }
 exit "$fail"

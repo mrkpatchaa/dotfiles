@@ -64,7 +64,7 @@ migrate() { local old d n=0 o="ai-ni""ght"   # the 0.22 name, split so a search 
 
 # --- locks (4.6): a folder lock-<repo> with pid = "<pid><TAB><start time>"; a lock whose process is gone or restarted is stale -------------
 proc_start() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//'; }   # the same text whatever the caller's locale and zone
-boot_time() { sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*sec = \([0-9]*\).*/\1/p'; }
+boot_time() { sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ sec = \([0-9]*\).*/\1/p'; }   # the seconds field, not usec
 # The lock folder also holds `run` (the run id) and `pgid` (the running session's or Verify's process group, its leader's start time and
 # the boot time), so the runner that takes over a stale lock stops what the dead runner left running (its group, its ai-bg jobs).
 # A stale lock moves to lock-<repo>.orphans/, and stays there until what it names is stopped: every start retries the records there, and
@@ -115,9 +115,39 @@ reap_old() {  # reap_old <repo> <old lock folder>: the dead runner's session or 
   [ -z "$r" ] || AI_BG_STOP_GRACE="$GRACE" "$_BIN/ai-bg" stop --run "$r" > /dev/null 2>&1; }
 lock_note() {  # lock_note run|pgid [<pgid>]: what a runner that takes over this lock must stop (nothing in a dry run). Fails when not written
   local d="$RD/lock-$NAME" v; [ "$DRY" != 1 ] || return 0
-  case "$1" in run) v="$RUN" ;;
-    pgid) [ -n "${2:-}" ] || { rm -f "$d/pgid"; return 0; }; v="$2$TAB$(proc_start "$2")$TAB$(boot_time)" ;; esac
+  case "$1" in run) v="$RUN" ;; pgid) rm -f "$d/pgid"; return 0 ;; esac
   printf '%s\n' "$v" > "$d/$1" 2>/dev/null && [ "$(cat "$d/$1" 2>/dev/null)" = "$v" ]; }
+# The launcher of a session and of Verify: its own process group, then (AI_RELAY_PGID_REC) it writes "<pgid><TAB><start><TAB><boot>" to the
+# lock's pgid record, reads it back, and only then runs the command (exit 126 and nothing run when the write fails). So no moment exists
+# where the command runs and a runner killed with KILL left no record of its group. Then: chdir to argv[1], exec argv[2:].
+LAUNCH='import os,re,subprocess,sys
+os.setpgid(0, 0)
+r = os.environ.pop("AI_RELAY_PGID_REC", "")
+if r:
+    p = os.getpid()
+    try:
+        s = subprocess.run(["ps", "-o", "lstart=", "-p", str(p)], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C", TZ="UTC0")).stdout.rstrip("\n").lstrip(" ")   # as proc_start reads it
+        try:   # macOS; elsewhere the boot time stays empty, as boot_time gives it
+            m = re.search(r"^\{ sec = (\d+)", subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True).stdout)
+        except OSError:
+            m = None
+        v = "%d\t%s\t%s" % (p, s, m.group(1) if m else "")
+        t = "%s.tmp.%d" % (r, p)
+        with open(t, "w") as f:
+            f.write(v + "\n")
+        os.replace(t, r)
+        with open(r) as f:
+            if f.read().rstrip("\n") != v:
+                raise OSError("record differs")
+    except Exception as e:
+        sys.stderr.write("ai-relay launcher: could not write %s: %s\n" % (r, e))
+        sys.exit(126)
+os.chdir(sys.argv[1])
+os.execvp(sys.argv[2], sys.argv[2:])'
+rec_wait() {  # rec_wait <pid>: the launcher of <pid> wrote its group record (10 s at most; fails when it exited without one)
+  local i=0 p; [ "$DRY" = 1 ] && return 0
+  while [ "$i" -lt 100 ]; do p=""; IFS="$TAB" read -r p _ 2>/dev/null < "$RD/lock-$NAME/pgid"; [ "$p" = "$1" ] && return 0
+    kill -0 "$1" 2>/dev/null || return 1; sleep 0.1; i=$(( i + 1 )); done; return 1; }
 lock_release() {  # only a lock whose pid and start time are this runner's
   local d="$RD/lock-$1"; [ "$DRY" = 1 ] && return 0
   [ -n "$LOCK_ME" ] && [ "$(cat "$d/pid" 2>/dev/null)" = "$LOCK_ME" ] || { [ -d "$d" ] && say "$1: the lock is not this runner's — left in place"; return 0; }
@@ -187,9 +217,9 @@ EOF
   LENV+=("GIT_CONFIG_COUNT=$(( c + n ))" "GH_CONFIG_DIR=$GHDIR" GIT_SSH_COMMAND=false GIT_TERMINAL_PROMPT=0); }
 session_cmd() {  # session_cmd <prompt> — fills CMD with the env and claude arguments
   local i
-  lock_env; CMD=(env ${LENV[@]+"${LENV[@]}"} AUTO_HANDOFF_DISABLE=1 "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$ACW" "AI_RELAY_RUN=$RUN")
+  lock_env; CMD=(env ${LENV[@]+"${LENV[@]}"} AUTO_HANDOFF_DISABLE=1 "CLAUDE_CODE_AUTO_COMPACT_WINDOW=$ACW" "AI_RELAY_RUN=$RUN" "AI_RELAY_PGID_REC=$RD/lock-$NAME/pgid")
   [ "$BG_WAIT" != 0 ] && CMD+=("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$BG_WAIT")
-  CMD+=("$_PY" -c 'import os,sys; os.chdir(sys.argv[1]); os.setpgid(0,0); os.execvp(sys.argv[2], sys.argv[2:])' "$REPO"
+  CMD+=("$_PY" -c "$LAUNCH" "$REPO"
         claude -p "$1" --model "$MODEL" --effort "$EFFORT" --permission-mode "$PERM" --max-turns "$TURNS" ${BUDGET_ARGS[@]+"${BUDGET_ARGS[@]}"})
   if [ -n "$LOCK_ON" ]; then CMD+=(--disallowed-tools); while IFS= read -r i; do [ -n "$i" ] && CMD+=("$i"); done <<EOF
 $(rp deny "$LOCK_DENY")
@@ -212,7 +242,7 @@ stop_session() {  # stop_session <why>: TERM the group and the run's ai-bg jobs,
 run_session() {  # run_session <prompt>: sets RC, STOPPED (week | stop-now | ""), OUT, ERR
   local last base; base="$RD/$(date '+%Y%m%d-%H%M%S')-$NAME-$N"; OUT="$base.json"; ERR="$base.err"; STOPPED=""
   session_cmd "$1"; "${CMD[@]}" > "$OUT" 2> "$ERR" < /dev/null & SPID=$!; LAST_SPID="$SPID"; last="$(now)"
-  lock_note pgid "$SPID" || { jfatal "could not record the session's process group in the lock"; stop_session "no lock record"; }
+  rec_wait "$SPID" || { jfatal "could not record the session's process group in the lock"; stop_session "no lock record"; }
   while { [ -z "$STOPPED" ] || [ "$STOPPED" = week-after ]; } && kill -0 "$SPID" 2>/dev/null; do
     sleep "$TICK" & wait $!
     if stop_now_asked; then stop_session stop-now; break; fi
@@ -541,9 +571,9 @@ job_gate() {  # job_gate <handoff> <n>: the four checks of 5.3, then the merge i
   # signal to the runner reaches on_signal at once; anything Verify left behind is killed with its group.
   # Lock check 4 covers it as it covers a session: the remote snapshot before, its group and ai-bg jobs stopped, then the comparison.
   lock_env; [ -n "$LOCK_ON" ] && remote_snap
-  ( cd "$GWT" && exec env ${LENV[@]+"${LENV[@]}"} "AI_RELAY_RUN=$RUN" "$_PY" -c 'import os,sys; os.setpgid(0,0); os.execvp(sys.argv[1], sys.argv[1:])' \
+  ( cd "$GWT" && exec env ${LENV[@]+"${LENV[@]}"} "AI_RELAY_RUN=$RUN" "AI_RELAY_PGID_REC=$RD/lock-$NAME/pgid" "$_PY" -c "$LAUNCH" "$GWT" \
       perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "${AI_RELAY_VERIFY_TIMEOUT:-3600}" bash -c "$VERIFY" ) > "$vlog" 2>&1 < /dev/null & VPID=$!
-  lock_note pgid "$VPID" || { kill -KILL -- "-$VPID" 2>/dev/null; jfatal "could not record Verify's process group in the lock"; }
+  rec_wait "$VPID" || { kill -KILL -- "-$VPID" 2>/dev/null; jfatal "could not record Verify's process group in the lock"; }
   wait "$VPID"; rc=$?; kill -KILL -- "-$VPID" 2>/dev/null; reap_group "$VPID" "$RUN" /dev/null; lock_note pgid; VPID=""
   [ -z "$JFATAL" ] || { gate_clean; return 1; }
   if [ -n "$LOCK_ON" ] && why="$(remote_changed)"; then gate_clean; gate_no "4: a remote changed during Verify under the lock (${why:-?})"
