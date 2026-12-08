@@ -9,7 +9,7 @@ The goal is confidence per line of test, not a deletion count.
 
 Read the root and nested `AGENTS.md` first. Keep this read-only until stage 3.
 
-Modes. When the arguments contain `unattended` (`ai-night --audit` adds it; I am away): run Stages 1 and 2 for the one folder named, write the result to `docs/tasks/test-audit-<folder with / as ->.md` (the scan line, the candidate table, the kept list, and a last line `Status: proposed`), commit nothing, ask nothing, and stop. When the argument is such a file: read it, show me its table, and continue at the gate before Stage 3; afterwards set its status to `deleted` or `declined` and move it to `docs/archive/`.
+Modes. When the arguments contain `unattended` (`ai-relay --audit` adds it; I am away): run Stages 1 and 2 for the one folder named, write the result to `docs/tasks/test-audit-<folder with / as ->.md` (the scan line, the candidate table, the kept list, and a last line `Status: proposed`), commit nothing, ask nothing, and stop. When the argument is such a file: read it, show me its table, and continue at the gate before Stage 3; afterwards set its status to `deleted` or `declined` and move it to `docs/archive/`.
 
 Stage 1 — Inventory (no model). Run `test-scan <path>` (on PATH with the plugin). It writes `docs/tasks/test-scan-<date>.csv` and prints totals per folder and the files to read first, with the signs it counted (mocks of the repo's own modules, snapshots, source reads, few or weak assertions, repeated titles). For runtimes, add `--durations <report.json>` when the folder's runner can write a JSON report and the run takes a few minutes at most (vitest `--reporter=json --outputFile=<file>`, jest `--json --outputFile=<file>`). The signs say where to read first. They decide nothing.
 

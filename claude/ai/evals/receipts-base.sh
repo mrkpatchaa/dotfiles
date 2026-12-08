@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression check (0.22.8): ai-night receipts find the base a handoff names, and a repo without main still gets a verdict.
+# Regression check (0.22.8): ai-relay receipts find the base a handoff names, and a repo without main still gets a verdict.
 # 0.22.10: a receipt with no stored tip (the run built nothing) is never accepted.
 # Before 0.22.8 the parser read only ", base `x`". assigame-next writes " · base `develop`" and has no main, so its four
 # receipts of 11 Nov 2026 said base "main" and stayed "pending" after the three specs merged into develop.
@@ -45,7 +45,7 @@ print("no-tip-blocked", R.verdict(idle, dt.date(2026, 11, 12)))
 print("no-tip-shipped", R.verdict(dict(idle, status_after="shipped"), dt.date(2026, 11, 12)))
 PY
 )"; echo "$out"
-# The write path, as ai-night calls it: spec 1 went approved → shipped.
+# The write path, as ai-relay calls it: spec 1 went approved → shipped.
 printf '{}' > "$T/out.json"
 python3 -I "$bin/_receipts.py" write "$T/rc" "$T/out.json" "$T/repo" "$T/repo/docs/tasks/x-handoff.md" 1 ok 60 \
   "approved approved approved approved" "shipped approved approved approved"

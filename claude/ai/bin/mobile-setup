@@ -9,7 +9,7 @@ A `.ai-mobile-skip` marker leaves a folder out. Worktrees are skipped: they get 
 In each one it makes sure that:
   - .claude/rules/argent.md is a copy of the Argent rule, so main sessions and subagents read it there only. A copy, not
     a CLAUDE.md import or a symlink: those point outside the repo, so Claude Code asks for approval once per project,
-    and a headless run (ai-night) cannot answer. A copy that differs from the rule is replaced;
+    and a headless run (ai-relay) cannot answer. A copy that differs from the rule is replaced;
   - .mcp.json lists the argent server (other servers are kept).
 The rule lives at AI_MOBILE_RULE (default ~/.config/ai/rules/argent.md, outside every repo). If it is missing and
 ~/.claude/rules/argent.md exists (where Argent's installer puts it, loaded in every session), it is moved there,
