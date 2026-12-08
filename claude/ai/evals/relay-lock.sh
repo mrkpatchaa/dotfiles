@@ -77,8 +77,9 @@ locked; printf 'git config branch.feat/s1.ai-loop on\n' >> "$T/session.sh"; rela
 check 'the loop marking its branch (branch.<b>.ai-loop) is no change' '[ "$(status_of 1)" = shipped ]'
 # round 5) credential helpers: read once at runner start, known helpers only; an unknown `!command` is dropped
 git config --global credential.helper '!f() { echo password=x; }; f'; git config --global --add credential.helper osxkeychain
+git config --global --add credential.helper '!/opt/homebrew/bin/gh auth git-credential'; git config --global --add credential.helper "!$T/gh auth git-credential"
 locked; relay "$H"
-check 'an unknown !command helper is dropped, osxkeychain is kept' 'grep -q "remote check: kept 1 credential helper(s), dropped 1" "$STATE/relay.log" && [ "$(status_of 1)" = shipped ]'
+check 'unknown !command helpers (and gh outside the 3 exact paths) are dropped, osxkeychain and gh at an exact path are kept' 'grep -q "remote check: kept 2 credential helper(s), dropped 2" "$STATE/relay.log" && [ "$(status_of 1)" = shipped ]'
 git config --global --unset-all credential.helper
 # ... with no helper kept, a remote whose login fails before the session fails closed (it cannot be proven unchanged)
 printf '#!/bin/sh\necho "fatal: Authentication failed for https://x/" >&2\nexit 128\n' > "$FAKE/git-remote-fakeauth"; chmod +x "$FAKE/git-remote-fakeauth"
