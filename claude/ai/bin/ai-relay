@@ -183,7 +183,7 @@ creds_capture() {  # once, at runner start: only known credential helpers; any o
   else CRED_RAW="$(git config --global --get-regexp '^credential\.' 2>/dev/null)"; fi
   while read -r k v; do [ -n "$k" ] || continue
     case "$k" in credential.helper|credential.*.helper) ;; *) continue ;; esac
-    if [ -z "$v" ] || printf '%s' "$v" | grep -Eqx 'osxkeychain|store|cache( --timeout=[0-9]+)?|!/[^ !;&|`$]*/gh auth git-credential'; then
+    if case "$v" in ""|osxkeychain|store|cache|"!/opt/homebrew/bin/gh auth git-credential"|"!/usr/local/bin/gh auth git-credential"|"!/usr/bin/gh auth git-credential") true ;; *) false ;; esac; then
       CREDS+=(-c "$k=$v"); [ -n "$v" ] && kept=$(( kept + 1 )); else dropped=$(( dropped + 1 )); fi
   done <<EOF
 $CRED_RAW
