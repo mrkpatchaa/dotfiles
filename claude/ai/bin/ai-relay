@@ -8,7 +8,7 @@
 #   ai-relay --stop [repo] [--now]   stop the run in that repo at the next session boundary (--now: stop the running session too)
 #   ai-relay --smoke          check what headless runs can do on this machine (run it once, before the first run)
 #   ai-relay --report [N]     the last N lines of the relay log (default 20)
-#   ai-relay --repin <handoff>   job mode: forget the pinned Verify:, Base: and Integration: lines (you changed them on purpose)
+#   ai-relay --repin <handoff>   job mode: forget the 8 pinned header lines (Verify, Base, Integration, Mode, On open findings, Plan specs, Stop after, Decide)
 #   ai-relay --receipts [--days N] [--backfill]   accepted / rejected spec runs and the cost per accepted spec (default 30 days)
 #   ai-relay --audit <repo> <folder>… [--dry-run]   /ai:test-audit Stages 1–2 per folder, one fresh session each; AI_RELAY_AUDIT_EFFORT=medium
 # Options: --parallel 2   handoffs of different repos side by side (default 1, at most 2)   --max-specs N  sessions per handoff (20)
