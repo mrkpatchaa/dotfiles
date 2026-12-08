@@ -37,6 +37,7 @@ left() { statuses "$1" | tr ' ' '\n' | grep -Ec '^(approved|building)$'; }
 awake() { if command -v caffeinate >/dev/null 2>&1; then caffeinate -i "$@"; else "$@"; fi; }   # macOS: no idle sleep while it runs
 rcpt() {  # rcpt <out.json> <repo> <handoff> <n> <outcome> <sec> <before> <after>: a receipt never stops the night
   "$_PY" "$_BIN/_receipts.py" write "$RCPT" "$@" > /dev/null 2>&1 || say "receipt not written for run $4 (see $_BIN/_receipts.py)"; }
+reset_wait() { local e; grep -Eiq "hit your|limit reached" "$@" 2>/dev/null || return 0; e="$("$_PY" "$_BIN/_limits.py" reset "$@" 2>/dev/null)"; [ -n "$e" ] && echo $(( e - $(now) + 120 )); }
 json_field() { "$_PY" -c 'import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: sys.exit(0)
@@ -57,7 +58,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
     ( cd "$repo" && AUTO_HANDOFF_DISABLE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW="$ACW" awake claude -p "/ai:loop $rel unattended" --model "$MODEL" --effort "$EFFORT" --permission-mode "$PERM" \
         --max-turns "$TURNS" ${BUDGET_ARGS[@]+"${BUDGET_ARGS[@]}"} --output-format json ) > "$out" 2> "$err" < /dev/null; rc=$?
     sec=$(( $(now) - t0 )); after="$(statuses "$h")"; cost="$(json_field "$out" total_cost_usd)"; sid="$(json_field "$out" session_id)"
-    w="$(limit_wait "$out" "$err")"
+    w="$(reset_wait "$out" "$err")"
     if [ -n "$w" ]; then
       if [ "$w" -le "$MAXWAIT" ]; then say "$name: Claude limit — waiting $(fmt_dur "$w"), then the same spec again"; nlog "$name" "$rel" "$n" limit "${sec}s; wait $(fmt_dur "$w"); $after"; rcpt "$out" "$repo" "$h" "$n" limit "$sec" "$before" "$after"; sleep "$w"; n=$(( n - 1 )); continue
       else say "$name: Claude limit resets in $(fmt_dur "$w") — stopping"; nlog "$name" "$rel" "$n" stopped "limit in $(fmt_dur "$w")"; break; fi
@@ -84,7 +85,7 @@ audit() {  # audit <repo> <folder>… — read-only test audits while you are aw
       say "audit: $(basename "$repo")/$f"; t0="$(now)"
       ( cd "$repo" && AUTO_HANDOFF_DISABLE=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW="$ACW" awake claude -p "/ai:test-audit $f unattended" --model "$MODEL" --effort "${AI_NIGHT_AUDIT_EFFORT:-medium}" \
           --permission-mode "$PERM" --max-turns "$TURNS" ${BUDGET_ARGS[@]+"${BUDGET_ARGS[@]}"} --output-format json ) > "$out" 2> "$err" < /dev/null; rc=$?
-      sec=$(( $(now) - t0 )); cost="$(json_field "$out" total_cost_usd)"; w="$(limit_wait "$out" "$err")"
+      sec=$(( $(now) - t0 )); cost="$(json_field "$out" total_cost_usd)"; w="$(reset_wait "$out" "$err")"
       if [ -n "$w" ]; then
         if [ "$w" -le "$MAXWAIT" ]; then say "Claude limit — waiting $(fmt_dur "$w"), then the same folder again"; nlog "$(basename "$repo")" "audit:$f" - limit "wait $(fmt_dur "$w")"; sleep "$w"; continue; fi
         say "Claude limit resets in $(fmt_dur "$w") — stopping"; nlog "$(basename "$repo")" "audit:$f" - stopped "limit in $(fmt_dur "$w")"; return 0
