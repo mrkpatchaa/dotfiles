@@ -17,7 +17,7 @@ Job mode (section 3.2 of SPEC-ai-relay):
   _relay.py first-blocked <handoff>             the first blocked section up to `Stop after`, or nothing
   _relay.py open-entries <n> <file>…            open entries of section n in the open findings tables (an unreadable row counts)
   _relay.py slices <spec text file>             "name<TAB>paths" per review slice of a spec
-  _relay.py gate-reviews <repo> <reviews.log> <commit gate tree> <slices file>   merge gate check 2: prints why it fails, or nothing
+  _relay.py gate-reviews <repo> <reviews.log> <commit gate tree> <slices file> <integration tip>   merge gate check 2: prints why it fails, or nothing
   _relay.py list <handoff>                      "n<TAB>status<TAB>merge_ready<TAB>merged" per section up to `Stop after`
   _relay.py section-text <handoff> <n>          the lines of section n
   _relay.py report <handoff> <out.md>           the short final report the runner writes when the report session failed
@@ -286,9 +286,11 @@ def slices(text):
 ALLOWED_TIERS = ("normal", "focus", "boost")
 
 
-def gate_reviews(repo, log, ctree, slices_file):
+def gate_reviews(repo, log, ctree, slices_file, integ_tip=""):
     """Check 2: per slice (or the one review), the last Codex review on the normal, focus or boost tier of this repo whose reviewed tree
-    matches the commit says SHIP. With slices a tree matches on the slice's paths; a later change no slice covers fails the gate."""
+    matches the commit says SHIP. With slices a tree matches on the slice's paths; a later change no slice covers fails the gate.
+    The review's base (reviews.log column 16) must be the integration branch: its recorded tip or a commit on it. A review against the
+    section's own branch diffs nothing, so it is no review of the section's work. A row with no base column does not count."""
     import subprocess
 
     def git(*a):
@@ -299,6 +301,12 @@ def gate_reviews(repo, log, ctree, slices_file):
     except OSError:
         sl = []
     covered = [p.rstrip("/") for _, ps in sl for p in ps]
+    based = {}
+
+    def on_integ(b):  # the review's base is on the integration branch (its recorded tip or an older commit of it)
+        if b not in based:
+            based[b] = bool(b) and bool(integ_tip) and git("merge-base", "--is-ancestor", b, integ_tip).returncode == 0
+        return based[b]
     rows = []
     try:
         for line in open(log, encoding="utf-8", errors="replace"):
@@ -307,7 +315,8 @@ def gate_reviews(repo, log, ctree, slices_file):
                 continue
             if os.path.realpath(f[14]) != common:
                 continue
-            rows.append({"lane": f[3], "verdict": f[5], "slice": "" if f[10] == "-" else f[10], "tree": f[11], "tier": f[12]})
+            rows.append({"lane": f[3], "verdict": f[5], "slice": "" if f[10] == "-" else f[10], "tree": f[11], "tier": f[12],
+                         "base": f[15] if len(f) > 15 and f[15] != "-" else ""})
     except OSError:
         pass
     for name, paths in (sl or [("", [])]):
@@ -317,8 +326,14 @@ def gate_reviews(repo, log, ctree, slices_file):
             match = lambda r: git("diff", "--quiet", r["tree"], ctree, "--", *paths).returncode == 0
         else:
             match = lambda r: r["tree"] == ctree
-        good = [r for r in mine if r["lane"] == "codex" and r["tier"] in ALLOWED_TIERS]
+        codex = [r for r in mine if r["lane"] == "codex" and r["tier"] in ALLOWED_TIERS]
+        good = [r for r in codex if on_integ(r["base"])]
         same = [r for r in good if match(r)]
+        if not same:
+            off = [r for r in codex if match(r) and r["verdict"] == "SHIP" and not on_integ(r["base"])]
+            if off:
+                b = off[-1]["base"][:12] or "no base recorded"
+                return f"the Codex SHIP for {label} on this tree was a review against {b}, not the integration branch"
         if same:
             last = same[-1]
             if last["verdict"] != "SHIP":
@@ -384,8 +399,8 @@ def main(a):
     elif cmd == "slices" and len(a) == 2:
         for name, paths in slices(read(a[1])):
             print(name + "\t" + " ".join(paths))
-    elif cmd == "gate-reviews" and len(a) == 5:
-        r = gate_reviews(a[1], a[2], a[3], a[4])
+    elif cmd == "gate-reviews" and len(a) in (5, 6):
+        r = gate_reviews(a[1], a[2], a[3], a[4], a[5] if len(a) == 6 else "")
         if r:
             print(r)
     elif cmd == "list" and len(a) == 2:

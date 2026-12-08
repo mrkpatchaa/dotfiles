@@ -34,7 +34,7 @@ check 'log names the slices' '[ "$(cut -f11 "$L" | tr "\n" " ")" = "server app s
 check 'a focus review logs tier focus, a recheck tier normal, a stamp tier stamp' '[ "$(cut -f13 "$L" | tr "\n" " ")" = "focus focus normal normal stamp " ]'
 check 'log names the branch and the common dir' '[ "$(cut -f14 "$L" | sort -u)" = feat/x ] && [ "$(cut -f15 "$L" | sort -u)" = "$T/repo/.git" ]'
 mkdir -p docs/tasks && echo note > docs/tasks/x-log.md && git add -A && git commit -qm notes
-. "$bin/_common.sh"
-check 'reviewed tree = the commit tree without docs/tasks' '[ "$(sed -n 3p "$L" | cut -f12)" = "$(tree_minus_tasks HEAD)" ]'
+# _common.sh sets its own EXIT trap, which would replace the sandbox's clean-up: source it in a subshell only
+check 'reviewed tree = the commit tree without docs/tasks' '[ "$(sed -n 3p "$L" | cut -f12)" = "$( . "$bin/_common.sh"; tree_minus_tasks HEAD)" ]'
 [ "$fail" = 0 ] && echo "PASS"
 exit "$fail"
