@@ -56,15 +56,6 @@ mark_limited() { local lane="$1" kind="${2:-limit}" until="" how why="" n; [ $# 
   [ "$until" -gt $(( n + MAX_SKIP )) ] && until=$(( n + MAX_SKIP ))
   printf '%s\n%s\n%s\n' "$until" "$how" "$why" > "$(lane_key "$lane")"; }
 
-# limit_wait <file…> — (ai-night, grunt-run's Sonnet fallback) seconds until the reset a Claude limit message names, or nothing. "resets 3:10am", "resets 4pm".
-limit_wait() { cat "$@" 2>/dev/null | "$_PY" -c '
-import re,sys,datetime as d
-t=sys.stdin.read(); m=re.search(r"(?:hit your|reached your)[^\n]{0,40}?limit[^\n]{0,20}?resets\s+(\d{1,2})(?::(\d\d))?\s*(am|pm)",t,re.I)
-if not m: sys.exit(0)
-h=int(m.group(1))%12+(12 if m.group(3).lower()=="pm" else 0); mi=int(m.group(2) or 0); n=d.datetime.now()
-r=n.replace(hour=h,minute=mi,second=0,microsecond=0)
-if r<=n: r+=d.timedelta(days=1)
-print(int((r-n).total_seconds())+120)'; }
 
 # oc_standalone — prints --standalone when this opencode has it (2.x). In 2.x `opencode run` attaches to a shared background service
 # (`opencode serve --service`) and the session lives there: killing the client leaves the session editing the worktree. On 5 Oct 2026 an
@@ -82,9 +73,19 @@ oc_standalone() { [ "${OPENCODE_STANDALONE:-1}" = 0 ] && return 0
 # tree<TAB>verdict<TAB>epoch<TAB>base<TAB>caller<TAB>round, plus <file>.review with the review text. work_tree is the whole working tree,
 # untracked files included (.gitignore respected), written as a git tree object through a temporary index; the real index is never touched.
 TAB="$(printf '\t')"
-stamp_file() { local c b; c="$(cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P)"
+# REVIEW_SLICE=<name> (0.23.0) keys the stamp by branch and slice, so a slice's recheck compares with that slice's review. Empty: the
+# branch's single stamp, as before.
+stamp_file() { local c b; c="$(common_dir)"
   b="$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse HEAD 2>/dev/null)"; mkdir -p "$STATE_DIR/stamps"
-  printf '%s/stamps/%s' "$STATE_DIR" "$(printf '%s|%s' "$c" "$b" | cksum | cut -d' ' -f1)"; }
+  printf '%s/stamps/%s' "$STATE_DIR" "$(printf '%s|%s%s' "$c" "$b" "${REVIEW_SLICE:+|slice:$REVIEW_SLICE}" | cksum | cut -d' ' -f1)"; }
+common_dir() { (cd "${1:-.}" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P); }   # one name for a repo across its worktrees
+# tree_minus_tasks <tree-ish> — that tree without docs/tasks/ (0.23.0). codex-review logs it as the reviewed tree, and ai-relay's merge gate
+# compares it with the tree of the commit to merge: reviews leave docs/tasks out, and the loop writes run notes there after a review.
+tracked_tree() { local idx t; idx="$(mktemp)"; rm -f "$idx"; cp "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null   # tracked files as they are now
+  t="$(GIT_INDEX_FILE="$idx" git add -u -- :/ >/dev/null 2>&1 && GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)"; rm -f "$idx"; printf '%s' "$t"; }
+tree_minus_tasks() { local idx t; idx="$(mktemp)"; rm -f "$idx"
+  t="$(GIT_INDEX_FILE="$idx" git read-tree "$1" 2>/dev/null && { GIT_INDEX_FILE="$idx" git rm -r -q --cached --ignore-unmatch -- ':/docs/tasks' >/dev/null 2>&1; GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null; })"
+  rm -f "$idx"; printf '%s' "$t"; }
 work_tree() { local idx t; idx="$(mktemp)"; rm -f "$idx"; cp "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null
   # docs/tasks/review-notes/ is written by codex-review after the snapshot (0.18.0): left out, or no tree would ever match the stamp again
   t="$(GIT_INDEX_FILE="$idx" git add -A -- :/ >/dev/null 2>&1 && { GIT_INDEX_FILE="$idx" git rm -r -q --cached --ignore-unmatch -- ':/docs/tasks/review-notes' >/dev/null 2>&1; GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null; })"; rm -f "$idx"; printf '%s' "$t"; }

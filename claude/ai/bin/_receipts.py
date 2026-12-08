@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""ai-night run receipts (0.22.0). Standard library only.
+"""ai-relay run receipts (0.22.0; job receipts 0.23.0). Standard library only.
 
-  _receipts.py write <dir> <out.json> <repo> <handoff> <n> <outcome> <sec> <before> <after>
-      One receipt per spec run: <dir>/<YYYY-MM-DD>/<repo>-<HHMMSS>-<n>.json, then that night's SUMMARY.md again.
+  _receipts.py write <dir> <out.json> <repo> <handoff> <n> <outcome> <sec> <before> <after> [--accept-base B --build-base I [--build-tip T]]
+      One receipt per spec run: <dir>/<YYYY-MM-DD>/<repo>-<HHMMSS>-<n>.json, then that day's SUMMARY.md again.
+      A job run (0.23.0) builds on the integration branch I and is accepted only in the job's Base B: it stores both.
   _receipts.py report <dir> [--days N]
       Accepted (the branch tip stored by the run is in its base), rejected (not in it after 7 days), pending (younger).
       A run that stored no tip and ended blocked built nothing: failed.
-      A squash merge drops the tip from the base, so it reads as rejected: merge night branches with a merge commit.
-  _receipts.py backfill <dir> <night.log> <night-output-dir> <repos-root>
-      Receipts for the runs already in night.log, from the saved outputs. Skips a run that has a receipt.
+      A squash merge drops the tip from the base, so it reads as rejected: merge relay branches with a merge commit.
+      A job receipt stays pending while its integration branch exists, and turns rejected when that branch is deleted without a merge
+      into Base, or after AI_RELAY_JOB_PENDING_DAYS (30) days.
+  _receipts.py backfill <dir> <relay.log> <relay-output-dir> <repos-root>
+      Receipts for the runs already in relay.log, from the saved outputs. Skips a run that has a receipt.
 
 A receipt holds no prompt text and no secrets: counts, cost, statuses, the branch and its tip.
 """
@@ -22,6 +25,7 @@ import sys
 
 OPEN = ("approved", "building")
 REJECT_AFTER_DAYS = 7
+JOB_PENDING_DAYS = int(os.environ.get("AI_RELAY_JOB_PENDING_DAYS") or 30)
 
 
 def git(repo, *args):
@@ -121,13 +125,13 @@ def load_json(path):
         return {}
 
 
-def receipt(out_json, repo, handoff, n, outcome, sec, before, after, when):
+def receipt(out_json, repo, handoff, n, outcome, sec, before, after, when, accept_base=None, build_base=None, build_tip=None):
     d = load_json(out_json)
     u = d.get("usage") or {}
     specs = handoff_specs(handoff)
     i = changed_index(before, after)
     name, branch, base = specs[i] if i is not None and i < len(specs) else (None, None, None)
-    base = resolve_base(repo, base)
+    base = build_base or resolve_base(repo, base)
     tip = branch_tip(repo, branch, base) if branch else None
     commits = branch_commits(repo, tip, base) if tip else None
     after_list = after.split()
@@ -142,6 +146,11 @@ def receipt(out_json, repo, handoff, n, outcome, sec, before, after, when):
         "cost_usd": d.get("total_cost_usd"), "turns": d.get("num_turns"), "session": d.get("session_id"),
         "tokens": {k: u.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")},
         "models": sorted((d.get("modelUsage") or {}).keys()),
+        **({"job": True, "accept_base": accept_base, "build_base": build_base,
+            # no work: the branch tip was already in the integration branch as it stood when the session started (build_tip)
+            "no_work": bool(tip and repo and build_tip and subprocess.run(
+                ["git", "-C", repo, "merge-base", "--is-ancestor", tip, build_tip], capture_output=True).returncode == 0)}
+           if accept_base else {}),
     }
 
 
@@ -164,7 +173,7 @@ def summary(day):
     rows = [load_json(p) for p in sorted(glob.glob(os.path.join(day, "*.json")))]
     cost = sum(r.get("cost_usd") or 0 for r in rows)
     secs = sum(r.get("seconds") or 0 for r in rows)
-    lines = [f"# ai-night receipts, {os.path.basename(day)}", "",
+    lines = [f"# ai-relay receipts, {os.path.basename(day)}", "",
              f"{len(rows)} spec runs, {money(cost)} API-equivalent, {secs // 3600} h {secs % 3600 // 60:02d} min.", "",
              "| Repo | Spec | Outcome | Status | Branch | Commits | Time | Cost |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -172,7 +181,7 @@ def summary(day):
             r.get("repo"), r.get("spec") or "?", r.get("outcome"), r.get("status_before") or "?", r.get("status_after") or "?",
             r.get("branch") or "?", r.get("commits") if r.get("commits") is not None else "?",
             (r.get("seconds") or 0) // 60, money(r.get("cost_usd"))))
-    lines += ["", "Accepted or rejected: `ai-night --receipts`."]
+    lines += ["", "Accepted or rejected: `ai-relay --receipts`."]
     with open(os.path.join(day, "SUMMARY.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -184,6 +193,8 @@ def verdict(r, today):
     base = resolve_base(repo, r.get("base")) if repo else (r.get("base") or "main")
     if not tip and r.get("status_after") == "blocked":
         return "failed"
+    if r.get("accept_base"):  # a job run (0.23.0): the local merge into the integration branch is not acceptance
+        return job_verdict(r, today, repo, tip)
     if r.get("commits") == 0:
         return "rejected" if (today - dt.date.fromisoformat(r["date"])).days >= REJECT_AFTER_DAYS else "pending"
     if tip and repo and subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", tip, base],
@@ -191,6 +202,21 @@ def verdict(r, today):
         return "accepted"
     age = (today - dt.date.fromisoformat(r["date"])).days
     return "rejected" if age >= REJECT_AFTER_DAYS else "pending"
+
+
+def job_verdict(r, today, repo, tip):
+    accept = r["accept_base"]
+    if r.get("no_work"):  # the tip was in the integration branch before the session: nothing of this run can be accepted
+        return "rejected" if (today - dt.date.fromisoformat(r["date"])).days >= JOB_PENDING_DAYS else "pending"
+    if tip and repo and git(repo, "rev-parse", "--verify", "-q", "--end-of-options", accept) and subprocess.run(
+            ["git", "-C", repo, "merge-base", "--is-ancestor", tip, accept], capture_output=True).returncode == 0:
+        return "accepted"
+    if (today - dt.date.fromisoformat(r["date"])).days >= JOB_PENDING_DAYS:
+        return "rejected"
+    build = r.get("build_base")
+    if repo and build and not git(repo, "rev-parse", "--verify", "-q", "--end-of-options", "refs/heads/" + build):
+        return "rejected"  # the integration branch was deleted without a merge into Base
+    return "pending"
 
 
 def report(rdir, days):
@@ -228,7 +254,7 @@ def find_repo(root, name):
 def backfill(rdir, log, nd, root):
     done = {(r.get("session")) for r in (load_json(p) for p in glob.glob(os.path.join(rdir, "*", "*.json")))}
     if not os.path.isfile(log):
-        print(f"backfill: no night log at {log}")
+        print(f"backfill: no relay log at {log}")
         return
     prev, made = {}, 0
     for line in open(log, encoding="utf-8"):
@@ -262,8 +288,10 @@ def backfill(rdir, log, nd, root):
 def main(a):
     if len(a) >= 10 and a[0] == "write":
         rdir, out, repo, handoff, n, outcome, sec, before, after = a[1:10]
+        opt = dict(zip(a[10::2], a[11::2]))
         when = dt.datetime.now()
-        print(save(rdir, receipt(out, repo, handoff, int(n), outcome, sec, before, after, when), when))
+        print(save(rdir, receipt(out, repo, handoff, int(n), outcome, sec, before, after, when,
+                                 opt.get("--accept-base"), opt.get("--build-base"), opt.get("--build-tip")), when))
     elif len(a) >= 2 and a[0] == "report":
         days = int(a[a.index("--days") + 1]) if "--days" in a else 30
         report(a[1], days)

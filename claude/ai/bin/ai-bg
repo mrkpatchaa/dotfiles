@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # ai-bg — run a long command detached from the agent's shell and wait for it in short foreground steps (0.14.0).
-# For headless runs (`claude -p`, ai-night), where a background Bash command may be dropped when the turn ends, and for commands that
+# For headless runs (`claude -p`, ai-relay), where a background Bash command may be dropped when the turn ends, and for commands that
 # outlast the 10-minute Bash ceiling (codex-review can take 35 minutes).
 # Usage: ai-bg start <name> -- <command…>   start it with nohup; output in $STATE_DIR/bg/<name>.out, exit code in <name>.rc when done
 #        ai-bg wait <name> [seconds]        block up to <seconds> (AI_BG_WAIT, default 540): prints the output and exits with the command's
 #                                           code when it is done; prints "still running" and exits 124 when not. Call it again then.
 #        ai-bg status [name]                list jobs (running / exit code)
+#        ai-bg stop --run <id>              stop each job of AI_RELAY_RUN=<id> whose group lives (leader gone or not): TERM, then KILL
+#                                           after AI_BG_STOP_GRACE seconds (30); returns when none is left (0.23.0, ai-relay's clean stop)
 # Waiting costs no model turns: one `wait` call blocks in the shell. A job whose process died without an exit code reads as exit 125.
+# Each job runs in its own process group (0.23.0), and records the AI_RELAY_RUN it was started under in <name>.run.
 set -u
 . "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 BG="$STATE_DIR/bg"; mkdir -p "$BG"
@@ -16,9 +19,15 @@ case "${1:-}" in
     [ $# -ge 4 ] && [ "$3" = "--" ] || { echo "usage: ai-bg start <name> -- <command…>" >&2; exit 64; }
     k="$(key "$2")"; shift 3
     if [ -f "$BG/$k.pid" ] && [ ! -f "$BG/$k.rc" ] && kill -0 "$(cat "$BG/$k.pid")" 2>/dev/null; then echo "ai-bg: $k is already running (pid $(cat "$BG/$k.pid"))" >&2; exit 1; fi
-    rm -f "$BG/$k.out" "$BG/$k.rc" "$BG/$k.pid"
+    # an old job whose leader is done but whose process group still has processes keeps its tracking files, so `stop` can still find them
+    if [ -f "$BG/$k.pid" ] && kill -0 -- "-$(cat "$BG/$k.pid")" 2>/dev/null; then
+      echo "ai-bg: $k ended, but its process group $(cat "$BG/$k.pid") still runs: stop it first (ai-bg stop --run <id>, or kill -- -$(cat "$BG/$k.pid"))" >&2; exit 1; fi
+    rm -f "$BG/$k.out" "$BG/$k.rc" "$BG/$k.pid" "$BG/$k.run"
     printf '%s\n' "$PWD" > "$BG/$k.cwd"
-    nohup bash -c '"$@" > "$0.out" 2>&1 < /dev/null; echo $? > "$0.rc.tmp"; mv "$0.rc.tmp" "$0.rc"' "$BG/$k" "$@" > /dev/null 2>&1 &
+    [ -n "${AI_RELAY_RUN:-}" ] && printf '%s\n' "$AI_RELAY_RUN" > "$BG/$k.run"
+    # own process group (python: macOS has no setsid), so `stop` ends the job and everything it started, and nothing else
+    nohup "$_PY" -c 'import os,sys; os.setpgid(0,0); os.execvp(sys.argv[1], sys.argv[1:])' \
+      bash -c '"$@" > "$0.out" 2>&1 < /dev/null; echo $? > "$0.rc.tmp"; mv "$0.rc.tmp" "$0.rc"' "$BG/$k" "$@" > /dev/null 2>&1 &
     echo $! > "$BG/$k.pid"
     echo "ai-bg: started $k (pid $!). Wait with: ai-bg wait $k" ;;
   wait)
@@ -33,6 +42,23 @@ case "${1:-}" in
     cat "$BG/$k.out" 2>/dev/null; rc="$(cat "$BG/$k.rc")"; exit "${rc:-125}" ;;
   status)
     for p in "$BG"/${2:+$(key "$2")}*.pid; do [ -f "$p" ] || continue; k="$(basename "$p" .pid)"
-      if [ -f "$BG/$k.rc" ]; then echo "$k: exit $(cat "$BG/$k.rc")"; elif kill -0 "$(cat "$p")" 2>/dev/null; then echo "$k: running"; else echo "$k: died"; fi; done ;;
-  -h|--help|*) sed -n '2,10p' "$0" >&2; exit 64 ;;
+      r=""; [ -f "$BG/$k.run" ] && r=" (run $(cat "$BG/$k.run"))"
+      if [ -f "$BG/$k.rc" ]; then echo "$k: exit $(cat "$BG/$k.rc")$r"; elif kill -0 "$(cat "$p")" 2>/dev/null; then echo "$k: running$r"; else echo "$k: died$r"; fi; done ;;
+  stop)
+    [ "${2:-}" = --run ] && [ -n "${3:-}" ] || { echo "usage: ai-bg stop --run <id>" >&2; exit 64; }
+    # A job counts while its process group lives, whatever its leader did: a leader that exited (and wrote .rc) can leave children behind.
+    # While the group lives its id cannot go to another process, so the pid file still names this job's group.
+    run_jobs() { local p k; for p in "$BG"/*.run; do [ -f "$p" ] || continue; k="$(basename "$p" .run)"
+      [ "$(cat "$p")" = "$1" ] && [ -f "$BG/$k.pid" ] && kill -0 -- "-$(cat "$BG/$k.pid")" 2>/dev/null && echo "$k"; done; }
+    any_alive() { local g; for g in $groups; do kill -0 -- "$g" 2>/dev/null && return 0; done; return 1; }
+    sig() { local k p; for k in $(run_jobs "$2"); do p="$(cat "$BG/$k.pid")"; kill "-$1" -- "-$p" 2>/dev/null; kill "-$1" $(_tree "$p") 2>/dev/null; echo "ai-bg: $1 → $k (pid $p)"; done; }
+    groups=""; for k in $(run_jobs "$3"); do groups="$groups -$(cat "$BG/$k.pid")"; done
+    [ -n "$groups" ] || { echo "ai-bg: no running job of run $3"; exit 0; }
+    sig TERM "$3"; t=0; grace="${AI_BG_STOP_GRACE:-30}"
+    while any_alive && [ "$t" -lt "$grace" ]; do sleep 1; t=$(( t + 1 )); done
+    for g in $groups; do kill -KILL -- "$g" 2>/dev/null; done; sig KILL "$3" >/dev/null
+    t=0; while any_alive && [ "$t" -lt 10 ]; do sleep 1; t=$(( t + 1 )); done
+    for g in $groups; do if kill -0 -- "$g" 2>/dev/null; then echo "ai-bg: process group ${g#-} still has processes" >&2; exit 1; fi; done
+    echo "ai-bg: run $3 stopped" ;;
+  -h|--help|*) sed -n '2,14p' "$0" >&2; exit 64 ;;
 esac

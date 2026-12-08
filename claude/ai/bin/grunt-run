@@ -13,7 +13,7 @@
 #        GRUNT_QA_PASS=0           don't append the closing quality-pass instruction (build agent only; on by default)
 #        AI_CHEAP_LANE=off         the cheap lane is off for this shell (per clone: git config ai-loop.cheaplane off; `ai-lane` shows and sets it)
 #        GRUNT_CLAUDE_MODEL=sonnet  GRUNT_CLAUDE_EFFORT=medium   the Sonnet fallback (GRUNT_CLAUDE=0 turns it off)
-#        GRUNT_CLAUDE_PERMISSION=auto (else AI_NIGHT_PERMISSION; `ai-night --smoke` checks the mode works headless)   GRUNT_CLAUDE_MAX_TURNS=80
+#        GRUNT_CLAUDE_PERMISSION=auto (else AI_RELAY_PERMISSION; `ai-relay --smoke` checks the mode works headless)   GRUNT_CLAUDE_MAX_TURNS=80
 # Exit:  0 = done (first output line: WORKER: <model>)   75 = every lane limited/failing, Sonnet included — do it yourself
 #        76 = the cheap lane is off here and the Sonnet fallback did not run (--no-claude, GRUNT_CLAUDE=0, limited or failed) — do it yourself   64 = usage
 set -u
@@ -22,7 +22,7 @@ LANE_TIMEOUT="${GRUNT_TIMEOUT:-2400}"; STALL_TIMEOUT="${GRUNT_STALL_TIMEOUT:-600
 MODELS="${GRUNT_MODELS:-opencode-go/deepseek-v4.1-flash opencode-go/glm-5.3-flash opencode-go/qwen3.8-flash}"
 VARIANT="${GRUNT_VARIANT:-high}"
 CLAUDE_MODEL="${GRUNT_CLAUDE_MODEL:-sonnet}"; CLAUDE_EFFORT="${GRUNT_CLAUDE_EFFORT:-medium}"
-CLAUDE_PERM="${GRUNT_CLAUDE_PERMISSION:-${AI_NIGHT_PERMISSION:-auto}}"; CLAUDE_TURNS="${GRUNT_CLAUDE_MAX_TURNS:-80}"
+CLAUDE_PERM="${GRUNT_CLAUDE_PERMISSION:-${AI_RELAY_PERMISSION:-auto}}"; CLAUDE_TURNS="${GRUNT_CLAUDE_MAX_TURNS:-80}"
 DIR=""; AGENT="build"; STATUS=0; NO_CLAUDE=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -70,8 +70,7 @@ sys.exit(1 if res.get("is_error") or res.get("subtype","success")!="success" els
     echo "WORKER: claude $CLAUDE_MODEL (effort $CLAUDE_EFFORT; $why)"; note_last grunt-run "$lane" done "$AGENT"; cat "$txt"; echo
     rm -f "$out" "$err" "$txt" "$out.prompt"; exit 0; fi
   if [ $rc -eq 200 ] || grep -Eiq "$LIMIT_RE|hit your limit|resets [0-9]" "$txt" "$err" 2>/dev/null; then
-    mark_limited "$lane" limit "$txt" "$err"; w="$(limit_wait "$txt" "$err")"   # Claude says "resets 3am"; _limits.py does not read that form
-    [ -n "$w" ] && printf '%s\nreported\n%s\n' "$(( $(now) + w ))" "$(grep -Eio '.{0,40}hit your.{0,60}' "$txt" "$err" 2>/dev/null | head -1 | sed 's/^[^:]*://')" > "$(lane_key "$lane")"
+    mark_limited "$lane" limit "$txt" "$err"   # _limits.py reads Claude's "resets 3am (…)" since 0.23.0
     echo "grunt-run: $lane is at its limit — back $(lane_back "$lane")" >&2
   elif [ $rc -eq 201 ]; then mark_limited "$lane" stalled
   elif [ $rc -eq 202 ]; then mark_limited "$lane" timeout
