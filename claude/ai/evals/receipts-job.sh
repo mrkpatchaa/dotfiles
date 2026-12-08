@@ -27,6 +27,12 @@ git branch -m relay/j relay/gone
 check 'rejected when the integration branch is deleted unmerged' '[ "$(v 1)" = rejected ]'
 git branch -m relay/gone relay/j; git merge -q --no-ff -m "merge relay/j" relay/j
 check 'accepted once the tip is in Base' '[ "$(v 8)" = accepted ] && [ "$(v 40)" = accepted ]'
+# a receipt whose tip was already in the integration branch when the session started (--build-tip) is no work: never accepted
+git branch feat/s2 relay/j; printf '\n## 2. s2\n- Branch: `feat/s2`\nStatus: shipped\n' >> docs/tasks/j-handoff.md
+python3 -I "$bin/_receipts.py" write "$T/rc2" "$T/out.json" "$R" "$R/docs/tasks/j-handoff.md" 2 ok 60 "shipped approved" "shipped shipped" --accept-base main --build-base relay/j --build-tip "$(git rev-parse relay/j)" > /dev/null
+f2="$f"; f="$(ls "$T"/rc2/*/*.json)"
+check 'a no-work job receipt stores no_work and reads pending, then rejected at 30 days, even with its tip in Base' '[ "$(field no_work)" = True ] && [ "$(v 0)" = pending ] && [ "$(v 30)" = rejected ]'
+f="$f2"; check 'the first receipt (written with no --build-tip) is not marked no_work' '[ "$(field no_work)" = False ]'
 check 'the summary names ai-relay' 'grep -q "^# ai-relay receipts" "$(dirname "$f")/SUMMARY.md"'
 [ "$fail" = 0 ] && echo "PASS"
 exit "$fail"

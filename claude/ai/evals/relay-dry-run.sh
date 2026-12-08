@@ -12,7 +12,7 @@ AI_RELAY_MODEL=sonnet AI_RELAY_EFFORT=medium AI_RELAY_BUDGET=12 relay --dry-run 
 check 'job: unattended job, and the settings from AI_RELAY_*' 'grep -q "claude -p '"'"'/ai:loop docs/tasks/j-handoff.md unattended job'"'"' --model sonnet --effort medium --permission-mode auto --max-turns 400 --max-budget-usd 12" <<<"$line"'
 check 'job: the deny list' 'grep -q -- "--disallowed-tools '"'"'Bash(git push:\*)'"'"' '"'"'Bash(supabase link:\*)'"'"' '"'"'Bash(supabase db push:\*)'"'"' '"'"'Bash(wrangler deploy:\*)'"'"' '"'"'Bash(eas:\*)'"'"' mcp__supabase mcp__expo mcp__claude_ai_GitHub_hub --output-format json" <<<"$line"'
 check 'dry run started nothing' '[ ! -f "$T/count" ] && ! g rev-parse -q --verify relay/j >/dev/null && grep -q "would create relay/j from main" "$T/out"'
-check 'dry run left state alone' '[ ! -f "$STATE/relay/repo.state" ]'
+check 'dry run left state alone: no state file, lock folder, gh folder or exclude line' '[ ! -f "$STATE/relay/repo.state" ] && [ ! -e "$STATE/relay/lock-repo" ] && [ ! -e "$STATE/relay/gh-empty" ] && ! grep -q relay-stop "$R/.git/info/exclude"'
 # a job dry run never writes the handoff (verifier round 1): a Spec: none section, a dependent of a blocked one, a crash left a merge
 printf 'Mode: job\nVerify: true\nOn open findings: continue\n\n## 1. a\n- Branch: `feat/a`\nStatus: blocked\nBlocked: x\n\n## 2. b\n- Spec: none\n- Branch: `feat/b`\nStatus: approved\n' > "$J"
 g branch relay/j main; cp "$J" "$T/before"; relay --dry-run "$J"

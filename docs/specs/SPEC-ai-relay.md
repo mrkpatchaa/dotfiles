@@ -48,7 +48,7 @@ Header lines of a job handoff (each one optional except `Mode`):
 | `Stop after: <n>` | the last section to build, then the final report | the last section |
 | `Plan specs: unattended` | a section with `Spec: none` gets its spec written by the session (section 5.4) | off: such a section is `blocked` |
 | `Decide: <path>` | the rules a session uses for an undecided point, like izysend's section 4 table | none: an undecided point blocks the spec |
-| `Lock: on` / `Lock: off` | the lock (section 4.4) | on in job mode, off in spec mode |
+| `Lock: on` / `Lock: off` | the lock (section 4.4) | on in job mode, off in spec mode. A handoff line can only turn it on: `Lock: off` is ignored in job mode and under `AI_RELAY_LOCK=1`, and a lock recorded on stays on (build decision, 8 Dec 2026) |
 | `On open findings: continue` | section 4.3 | `stop` |
 
 Each section of a job handoff can add `Depends on: <n>, <n>`. With no such line, a section depends on every section before it.
@@ -177,7 +177,7 @@ izysend set `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` to 3 h and let the implemente
 The session does not merge. When it believes a spec is done, it writes `Merge-ready: <commit>` in the section and ends. The runner then checks, in this order, and merges only if all hold:
 
 1. `<commit>` is the tip of the section's branch, and the integration branch's tip is its ancestor or can merge with it.
-2. For each review slice (or the one review when the spec has none), `reviews.log` has a Codex answer with verdict SHIP, on the normal or focus tier (not `free`, `fallback` or `downgraded`), for this repo, this slice and a reviewed tree equal to `<commit>`'s tree.
+2. For each review slice (or the one review when the spec has none), `reviews.log` has a Codex answer with verdict SHIP, on the normal, focus or boost tier (not `free`, `fallback` or `downgraded`; boost is a stronger Codex review, accepted at build time, 8 Dec 2026), for this repo, this slice and a reviewed tree equal to `<commit>`'s tree. The review's base (reviews.log column 16) is the integration branch. With slices, every path the section changes, `docs/tasks/` left out, lies inside some slice.
 3. The open findings file has no `open` entry for the section.
 4. In a temporary worktree of the integration branch, `git merge --no-ff --no-commit <commit>` has no conflict, and the `Verify:` command passes there. A run that reports zero tests counts as a failure.
 

@@ -28,7 +28,7 @@ git worktree add -q "$d" "$br"
     noreview) ;;
     slices*) mkdir -p api app; echo a > api/a.ts; echo b > app/b.ts; git add api app; git commit -qm slices
           REVIEW_SLICE=server codex-review diff relay/j "Review only api." > /dev/null 2>&1; REVIEW_SLICE=app codex-review diff relay/j "Review only app." > /dev/null 2>&1
-          echo b2 >> app/b.ts; [ "$mode" = slices-loose ] && echo loose >> "s$n.txt"; git commit -qam "fix in app"
+          echo b2 >> app/b.ts; [ "$mode" = slices-loose ] && { echo loose > loose.txt; git add loose.txt; }; git commit -qam "fix in app"
           REVIEW_SLICE=app codex-review recheck relay/j > /dev/null 2>&1 ;;
     free) printf '%s\nreported\neval\n' "$(( $(date +%s) + 3600 ))" > "$XDG_STATE_HOME/ai-loop/codex.limited"
           OPENCODE_FREE_MODELS=opencode-go/x-free codex-review diff relay/j > /dev/null 2>&1; rm -f "$XDG_STATE_HOME/ai-loop/codex.limited" ;;
@@ -68,11 +68,11 @@ done
 check 'a refused gate leaves the integration branch on Base' '[ "$(g rev-parse $I)" = "$(g rev-parse main)" ]'
 
 # review slices: the server SHIP still holds after an app-only fix (its paths are unchanged); a change no slice covers is refused
-slice_spec() { mkdir -p "$R/docs/specs"; printf '# s1\n\nReview slices:\n- server: api | money\n- app: app | screens\n' > "$R/docs/specs/SPEC-s1.md"; g add docs/specs; g commit -qm spec; }
+slice_spec() { mkdir -p "$R/docs/specs"; printf '# s1\n\nReview slices:\n- server: api s1.txt | money\n- app: app | screens\n' > "$R/docs/specs/SPEC-s1.md"; g add docs/specs; g commit -qm spec; }
 job -- 1; slice_spec; echo slices > "$T/mode.1"; relay "$H"
 check "slices: each slice SHIP on its own paths lets the section merge ($(blocked_of 1 | cut -c1-90))" '[ "$(status_of 1)" = shipped ] && [ -n "$(merged_of 1)" ]'
 job -- 1; slice_spec; echo slices-loose > "$T/mode.1"; relay "$H"
-check "slices: a later change outside every slice is refused ($(blocked_of 1 | cut -c1-70))" 'case "$(blocked_of 1)" in "gate 2: s1.txt changed after the slice"*"no review slice covers it") true ;; *) false ;; esac'
+check "slices: a later change outside every slice is refused ($(blocked_of 1 | cut -c1-70))" 'case "$(blocked_of 1)" in "gate 2: loose.txt changed and no review slice covers them") true ;; *) false ;; esac'
 
 # 3) continue: 2 depends on the blocked 1 (no Depends line = every section before), 3 does not and still runs
 job 'On open findings: continue' -- 1 2 3:none; echo noreview > "$T/mode.1"; relay "$H"

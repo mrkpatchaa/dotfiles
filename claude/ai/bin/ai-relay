@@ -73,7 +73,7 @@ lock_take() { local d="$RD/lock-$1" p s
   else say "$1: stale lock with no pid file (an older runner's) — taking it over"; nlog "$1" - - stale-lock "no pid file"; fi
   rm -rf "$d"; mkdir "$d" 2>/dev/null || { say "$1: lost the race for the lock"; return 1; }
   printf '%s\t%s\n' "$$" "$(proc_start $$)" > "$d/pid"; }
-lock_release() { rm -rf "$RD/lock-$1"; }
+lock_release() { [ "$DRY" = 1 ] || rm -rf "$RD/lock-$1"; }
 
 # --- waiting: in chunks against the clock, watching the stop switch. AI_RELAY_SLEEP=<command> replaces the whole wait (evals) --------
 STOPF=""; STOP_RUN=""   # <repo>/.relay-stop of the handoff that runs; STOP_RUN: the switch ended the run
@@ -125,6 +125,16 @@ lock_env() {  # fills LENV with `env` arguments: nothing when the lock is off. S
   c="${GIT_CONFIG_COUNT:-0}"; n=0
   for i in 'git@' 'ssh://' 'https://' 'http://' 'file://' 'git://'; do
     LENV+=("GIT_CONFIG_KEY_$(( c + n ))=url.relay-locked://.pushInsteadOf" "GIT_CONFIG_VALUE_$(( c + n ))=$i"); n=$(( n + 1 )); done
+  # pushInsteadOf skips a remote's pushurl, so each pushurl is mapped by an exact insteadOf; a url with no scheme (a plain path) by an
+  # exact pushInsteadOf. Read from the repo's config when the session starts (README: a pushurl added during the session is not mapped).
+  while read -r i u; do [ -n "$u" ] || continue
+    case "$i" in
+      *.pushurl) LENV+=("GIT_CONFIG_KEY_$(( c + n ))=url.relay-locked://.insteadOf" "GIT_CONFIG_VALUE_$(( c + n ))=$u"); n=$(( n + 1 )) ;;
+      *.url) case "$u" in git@*|ssh://*|https://*|http://*|file://*|git://*) ;; *)
+        LENV+=("GIT_CONFIG_KEY_$(( c + n ))=url.relay-locked://.pushInsteadOf" "GIT_CONFIG_VALUE_$(( c + n ))=$u"); n=$(( n + 1 )) ;; esac ;;
+    esac; done <<EOF
+$(git -C "$REPO" config --get-regexp '^remote\..*\.(url|pushurl)$' 2>/dev/null)
+EOF
   LENV+=("GIT_CONFIG_KEY_$(( c + n ))=credential.helper" "GIT_CONFIG_VALUE_$(( c + n ))="); n=$(( n + 1 ))
   LENV+=("GIT_CONFIG_COUNT=$(( c + n ))" "GH_CONFIG_DIR=$GHDIR" GIT_SSH_COMMAND=false GIT_TERMINAL_PROMPT=0); }
 session_cmd() {  # session_cmd <prompt> — fills CMD with the env and claude arguments
@@ -234,7 +244,8 @@ remote_changed() {  # prints why and succeeds when a remote may have changed
       [ "$o" = "${SN_REFS[$i]}" ] || { echo "${SN_NAMES[$i]}: $(diff <(printf '%s\n' "${SN_REFS[$i]}") <(printf '%s\n' "$o") | grep -E '^[<>]' | head -1 | sed 's/^[<>] *//')"; return 0; }
     fi; i=$(( i + 1 )); done
   return 1; }
-on_signal() { [ -n "$SPID" ] && stop_session signal; [ -n "${NAME:-}" ] && { nlog "$NAME" "${REL:--}" - stopped "signal"; lock_release "$NAME"; }; exit 143; }
+on_signal() { [ -n "$SPID" ] && stop_session signal
+  [ -n "${VPID:-}" ] && { kill -TERM -- "-$VPID" 2>/dev/null; sleep 1; kill -KILL -- "-$VPID" 2>/dev/null; }; [ -n "${GWT:-}" ] && gate_clean; [ -n "${NAME:-}" ] && { nlog "$NAME" "${REL:--}" - stopped "signal"; lock_release "$NAME"; }; exit 143; }
 
 # --- one handoff ------------------------------------------------------------------------------------------------------------------------
 run_handoff() {  # run_handoff <absolute handoff path>
@@ -242,7 +253,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
   REPO="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "$h is not inside a git repo"; return 1; }
   REL="${h#$REPO/}"; NAME="$(basename "$REPO")"; SF="$RD/$NAME.state"; STOPF="$REPO/.relay-stop"
   JOB=""; [ "$(rp header "$h" Mode)" = job ] && JOB=1; job_reset   # nothing of an earlier job handoff leaks into this one
-  lock_take "$NAME" || return 1
+  if [ "$DRY" != 1 ]; then lock_take "$NAME" || return 1; fi   # a dry run writes nothing: no lock folder either
   # The lock is decided once, here, and recorded. A handoff line can only turn it on: `Lock: off` never undoes job mode or
   # AI_RELAY_LOCK=1 (a session can edit the handoff). A lock recorded on by an earlier run of this handoff stays on.
   LOCK_ON=""; [ "${AI_RELAY_LOCK:-${JOB:-0}}" = 1 ] && LOCK_ON=1
@@ -251,12 +262,13 @@ run_handoff() {  # run_handoff <absolute handoff path>
   [ "$DRY" = 1 ] || rp state "$SF" set "lock:$REL=${LOCK_ON:-0}"
   trap on_signal INT TERM HUP
   RUN="$NAME-$(date '+%Y%m%d-%H%M%S')-$$"; [ "$DRY" = 1 ] || rp state "$SF" set "run=$RUN"
-  GHDIR="$RD/gh-empty"; mkdir -p "$GHDIR"
-  ex="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)"; case "$ex" in /*) ;; *) ex="$REPO/$ex" ;; esac
-  mkdir -p "$ex/info"; grep -qxF '.relay-stop*' "$ex/info/exclude" 2>/dev/null || echo '.relay-stop*' >> "$ex/info/exclude"
+  GHDIR="$RD/gh-empty"
+  if [ "$DRY" != 1 ]; then mkdir -p "$GHDIR"
+    ex="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)"; case "$ex" in /*) ;; *) ex="$REPO/$ex" ;; esac
+    mkdir -p "$ex/info"; grep -qxF '.relay-stop*' "$ex/info/exclude" 2>/dev/null || echo '.relay-stop*' >> "$ex/info/exclude"; fi
   [ -n "$LOCK_ON" ] && [ "$DRY" != 1 ] && nlog "$NAME" "$REL" - lock "remote check: $CRED_NOTE"
   if [ -n "$JOB" ] && ! job_prepare "$h"; then lock_release "$NAME"; trap - INT TERM HUP; return 1; fi
-  JSHIP0=""; [ -n "$JOB" ] && JSHIP0="$(rp list "$h" | awk -F"$TAB" '$2 == "shipped" { printf "%s ", $1 }')"   # shipped before this run
+  JSHIP0=""; [ -n "$JOB" ] && JSHIP0="$(rp list "$h" | awk -F"$TAB" '$2 == "shipped" { printf "%s ", $1 }')"   # shipped before this run (all runner-merged now)
   while [ -z "$why" ]; do
     if stop_asked; then take_stop; STOP_RUN=1; say "$NAME: .relay-stop found — stopping the run (renamed .relay-stop.done)"; nlog "$NAME" "$REL" - stopped ".relay-stop"; why=stopped; break; fi
     [ "$DRY" = 1 ] || pause_wait || continue
@@ -278,6 +290,7 @@ run_handoff() {  # run_handoff <absolute handoff path>
     att="$(rp state "$SF" incr "attempts:$key")"
     say "$NAME: session $n, section $at (attempt $att) — $(rp left "$h") left ($before)"
     [ -n "$LOCK_ON" ] && remote_snap
+    [ -n "$JOB" ] && RCPT_JOB=(--accept-base "$JBASE" --build-base "$INTEG" --build-tip "$(integ_tip)")
     t0="$(now)"; run_session "$prompt"; sec=$(( $(now) - t0 ))
     [ -n "$LOCK_ON" ] && reap_session "$LAST_SPID"
     if [ -n "$LOCK_ON" ] && rc_ref="$(remote_changed)"; then
@@ -287,7 +300,8 @@ run_handoff() {  # run_handoff <absolute handoff path>
       rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=stopped; break; fi
     if [ -n "$JOB" ]; then job_forged "$h" "$JSHIP0"
       if rc_ref="$(integ_moved)"; then rp set "$h" "$at" "Status=blocked" "Blocked=gate 1: $rc_ref"; say "$NAME: section $at blocked — $rc_ref; the job stops"
-        nlog "$NAME" "$REL" "$at" gate-refused "$rc_ref"; rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=blocked; break; fi; fi
+        nlog "$NAME" "$REL" "$at" gate-refused "$rc_ref"; rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$(statuses "$h")"; why=blocked; break; fi
+      [ "$STOPPED" = stop-now ] || job_after "$h" "$at"; fi   # a Merge-ready written before a limit goes to the gate, not to a new session
     after="$(statuses "$h")"; cost="$(json_field "$OUT" total_cost_usd)"; sid="$(json_field "$OUT" session_id)"
     progress=""; [ "$before" != "$after" ] && progress=status
     [ -n "$(git -C "$REPO" rev-list --branches -n 1 --not $hb -- 2>/dev/null)" ] && progress="${progress:+$progress+}commits"
@@ -306,7 +320,6 @@ run_handoff() {  # run_handoff <absolute handoff path>
       wait_until "$e" "$NAME: Claude limit, then the same spec again" || continue; continue
     fi
     ses="$(rp state "$SF" incr "sessions:$key")"; done_n=$(( done_n + 1 ))
-    [ -n "$JOB" ] && job_after "$h" "$at"
     after="$(statuses "$h")"
     if [ -n "$progress" ]; then idle=0; else idle=$(( idle + 1 )); fi
     if [ "$RC" -ne 0 ]; then errs=$(( errs + 1 )); rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$after"
@@ -325,9 +338,12 @@ job_reset() { JOBN=""; INTEG=""; JBASE=""; VERIFY=""; ON_OPEN=stop; PLAN=""; OPE
 job_reset
 # A Verify output that says no test ran. Gate check 4 fails on it, whatever the exit code (vitest, jest, mocha, pytest, go, unittest).
 ZERO_TESTS='(^|[^0-9.])0 (tests?|specs?|passed|passing)\b|no tests? (found|ran|to run|were found|executed)|no test files found|Ran 0 tests|collected 0 items|Tests:[[:space:]]+0 total|test files[[:space:]]+0\b|\[no test files\]|^(#|ℹ)?[[:space:]]*(pass|tests)[[:space:]]+0([^0-9]|$)'
+# A line that reports tests that ran. A mixed output (pnpm -r, go ./..., cargo workspaces: one package with none, another with some) passes.
+SOME_TESTS='(^|[^0-9.])[1-9][0-9]* (tests?|specs?|passed|passing)\b|Ran [1-9][0-9]* tests?|collected [1-9][0-9]* items?|Tests:[[:space:]]+([0-9]+ [a-z]+, )*[1-9][0-9]* (passed|total)|test files[[:space:]]+[1-9]|^(#|ℹ)?[[:space:]]*(pass|tests)[[:space:]]+[1-9]|^ok[[:space:]]+[^[:space:]]+[[:space:]]+(\(cached\)|[0-9.]+s)'
+integ_checked_out() { git -C "$REPO" worktree list --porcelain 2>/dev/null | awk -v b="branch refs/heads/$INTEG" '/^worktree /{w=substr($0,10)} $0==b{print w; exit}'; }
 jrefuse() { say "$NAME: job refused — $1"; nlog "$NAME" "$REL" - refused "$1"; return 1; }
 job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, crash recovery, gates left over from a crash
-  local h="$1" n st mr mg c strays list pend pn pm ok; local -a not
+  local h="$1" n st mr mg c strays list pend pn pm ok w; local -a not
   JOBN="$(basename "$h" .md)"; JOBN="${JOBN%-handoff}"
   VERIFY="$(rp header "$h" Verify)"; JBASE="$(rp header "$h" Base)"; JBASE="${JBASE:-main}"; INTEG="$(rp header "$h" Integration)"; INTEG="${INTEG:-relay/$JOBN}"
   ON_OPEN="${AI_RELAY_ON_OPEN:-stop}"; case "$(rp header "$h" 'On open findings' | tr '[:upper:]' '[:lower:]')" in continue*) ON_OPEN=continue ;; stop*) ON_OPEN=stop ;; esac
@@ -338,11 +354,15 @@ job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, c
   git -C "$REPO" rev-parse --verify -q "refs/heads/$JBASE" > /dev/null || { jrefuse "Base: $JBASE is not a branch in $REPO"; return 1; }
   git -C "$REPO" rev-parse --abbrev-ref -q "$INTEG@{upstream}" > /dev/null 2>&1 && { jrefuse "$INTEG has an upstream: an integration branch is never pushed"; return 1; }
   if ! git -C "$REPO" rev-parse --verify -q "refs/heads/$INTEG" > /dev/null; then
+    list=""; while IFS="$TAB" read -r n st mr mg; do [ -n "$n" ] || continue
+      { [ "$mg" != - ] || [ -n "$(rp state "$SF" get "merged:$REL#$n")" ]; } && list="$list $n"; done <<< "$(rp list "$h")"
+    [ -z "$list" ] || { jrefuse "$INTEG is gone but section(s)$list were merged into it (Merged: line or the runner's record): restore the branch, or start a new job"; return 1; }
     if [ "$DRY" = 1 ]; then say "dry run: would create $INTEG from $JBASE"; return 0; fi
     git -C "$REPO" branch "$INTEG" "$JBASE" || { jrefuse "could not create $INTEG"; return 1; }
     rp state "$SF" set "integ:$REL=$(integ_tip)" "pending:$REL="
     say "$NAME: created the integration branch $INTEG from $JBASE"; nlog "$NAME" "$REL" - integration "created $INTEG from $JBASE"; return 0
   fi
+  w="$(integ_checked_out)"; [ -z "$w" ] || { jrefuse "$INTEG is checked out in $w: switch that worktree to another branch (a commit there would move the integration branch)"; return 1; }
   git -C "$REPO" merge-base --is-ancestor "$JBASE" "$INTEG" || { jrefuse "$JBASE's tip is not in $INTEG (Base moved on): merge $JBASE into $INTEG yourself, or start a new integration branch"; return 1; }
   # Crash recovery (5.3): the runner writes `pending:<handoff>=<n>,<merge>` before it moves the integration branch and clears it after the
   # handoff update. Only that record counts: its merge must be on the integration branch's first-parent line and have the section's
@@ -350,14 +370,14 @@ job_prepare() {  # job_prepare <handoff>: settings, integration branch checks, c
   list="$(rp list "$h")"; pend="$(rp state "$SF" get "pending:$REL")"; pn=""; pm=""
   if [ -n "$pend" ]; then pn="${pend%%,*}"; pm="${pend#*,}"; ok=""
     while IFS="$TAB" read -r n st mr mg; do [ "$n" = "$pn" ] || continue
-      [ "$st" != blocked ] && [ "$mr" != - ] && [ "$mg" = - ] || break
+      [ "$st" != blocked ] && [ "$mr" != - ] && { [ "$mg" = - ] || [ "$mg" = "$pm" ]; } || break
       c="$(git -C "$REPO" rev-parse --verify -q "$mr^{commit}")" || break
       [ "$(git -C "$REPO" rev-parse --verify -q "$pm^2")" = "$c" ] || break
       git -C "$REPO" rev-list --first-parent "$JBASE..$INTEG" | grep -qx "$pm" && ok=1; break
     done <<< "$list"
     [ -n "$ok" ] || { pn=""; pm=""; [ "$DRY" = 1 ] || rp state "$SF" set "pending:$REL="; }
   fi
-  [ "$DRY" = 1 ] || { job_forged "$h" -; list="$(rp list "$h")"; }
+  [ "$DRY" = 1 ] || { job_forged "$h" "" "$pn"; list="$(rp list "$h")"; }
   # The stray check runs before recovery: every commit on the integration branch is reached by a Merged: line or the pending merge.
   not=("^$JBASE"); [ -n "$pm" ] && not+=("^$pm")
   while IFS="$TAB" read -r n st mr mg; do [ -n "$n" ] && [ "$mg" != - ] && not+=("^$mg"); done <<< "$list"
@@ -392,15 +412,16 @@ integ_tip() { git -C "$REPO" rev-parse --verify -q "refs/heads/$INTEG"; }
 integ_moved() {  # prints why and succeeds when the integration branch is not at the tip the runner last recorded (a commit outside the gate)
   local rec cur; rec="$(rp state "$SF" get "integ:$REL")"; [ -n "$rec" ] || return 1; cur="$(integ_tip)"
   [ "$cur" = "$rec" ] && return 1; echo "$INTEG moved outside the gate (now ${cur:0:12}, the runner recorded ${rec:0:12})"; return 0; }
-job_forged() {  # job_forged <handoff> <sections shipped at run start, or -> — in a job only the runner writes Merged: and shipped.
-  # A Merged: line the runner did not record in its state is removed. A section that turned shipped during the run with no runner
-  # merge goes back to building (it has Merge-ready: the gate decides) or is blocked. With "-" (at start) only Merged: lines are checked.
-  local h="$1" s0=" $2 " n st mr mg rec why
-  while IFS="$TAB" read -r n st mr mg; do [ -n "$n" ] || continue; why=""
+job_forged() {  # job_forged <handoff> <sections shipped at run start> [<section to skip>] — in a job only the runner writes Merged: and
+  # shipped. A Merged: line the runner did not record in its state is removed. A section that reads shipped with no runner merge (and was
+  # not shipped at run start) goes back to building when it has Merge-ready: (the gate decides), else it is blocked. At start the second
+  # argument is empty, so every such section is checked; the third names the section a crash recovery is about to record.
+  local h="$1" s0=" $2 " skip="${3:-}" n st mr mg rec why
+  while IFS="$TAB" read -r n st mr mg; do [ -n "$n" ] && [ "$n" != "$skip" ] || continue; why=""
     rec="$(rp state "$SF" get "merged:$REL#$n")"
     if [ "$mg" != - ] && [ "$mg" != "$rec" ]; then rp set "$h" "$n" "Merged="; why="a session wrote Merged: $mg (the runner never merged it)"
-    elif [ "$2" != - ] && [ "$st" = shipped ] && [ "$mg" = - ] && [ -z "$rec" ]; then case "$s0" in *" $n "*) continue ;; esac
-      why="a session wrote Status: shipped (no runner merge)"; else continue; fi
+    elif [ "$st" = shipped ] && [ "$mg" = - ] && [ -z "$rec" ]; then case "$s0" in *" $n "*) continue ;; esac
+      why="Status: shipped with no runner merge"; else continue; fi
     if [ "$mr" != - ]; then rp set "$h" "$n" "Status=building" "Blocked="; else rp set "$h" "$n" "Status=blocked" "Blocked=gate 1: $why; in a job only the runner merges and ships"; fi
     say "$NAME: section $n — $why: undone"; nlog "$NAME" "$REL" "$n" gate-refused "$why: undone"
   done <<< "$(rp list "$h")"; }
@@ -410,9 +431,10 @@ job_after() {  # after a session: the runner's gate, when the session wrote Merg
   elif [ "$st" = shipped ] && [ -z "$mg" ]; then rp set "$1" "$2" "Status=blocked" "Blocked=gate 1: Status shipped with no Merge-ready line (in a job only the runner ships)"
     nlog "$NAME" "$REL" "$2" gate-refused "shipped without Merge-ready"; fi; }
 gate_no() { rp set "$GH" "$GN" "Status=blocked" "Blocked=gate $1"; say "$NAME: section $GN not merged — gate $1"; nlog "$NAME" "$REL" "$GN" gate-refused "$1"; return 1; }
-gate_clean() { git -C "$REPO" worktree remove --force "$GWT" 2> /dev/null; rm -rf "$GWT"; git -C "$REPO" worktree prune 2> /dev/null; }
+VPID=""; GWT=""
+gate_clean() { [ -n "$GWT" ] || return 0; git -C "$REPO" worktree remove --force "$GWT" 2> /dev/null; rm -rf "$GWT"; git -C "$REPO" worktree prune 2> /dev/null; GWT=""; }
 job_gate() {  # job_gate <handoff> <n>: the four checks of 5.3, then the merge into the integration branch
-  local mr c br tip ctree spec sf why cnt old m vlog rc u; GH="$1"; GN="$2"
+  local mr c br tip ctree spec sf why cnt old m vlog rc u w; GH="$1"; GN="$2"
   mr="$(rp field "$1" "$2" merge_ready)"; br="$(rp field "$1" "$2" branch)"
   c="$(git -C "$REPO" rev-parse --verify -q "$mr^{commit}")" || { gate_no "1: Merge-ready $mr is not a commit here"; return 1; }
   [ -n "$br" ] || { gate_no "1: the section has no Branch line"; return 1; }
@@ -420,6 +442,7 @@ job_gate() {  # job_gate <handoff> <n>: the four checks of 5.3, then the merge i
   git -C "$REPO" merge-base "$INTEG" "$c" > /dev/null || { gate_no "1: $br shares no history with $INTEG"; return 1; }
   old="$(rp state "$SF" get "integ:$REL")"; [ -n "$old" ] || old="$(integ_tip)"
   [ "$(integ_tip)" = "$old" ] || { gate_no "1: $(integ_moved)"; return 1; }
+  git -C "$REPO" merge-base --is-ancestor "$c" "$old" && { gate_no "1: $mr is already in $INTEG: nothing to merge"; return 1; }
   ctree="$(cd "$REPO" && tree_minus_tasks "$c")"; spec="$(rp field "$1" "$2" spec)"; sf="$(mktemp)"
   { [ -n "$spec" ] && { git -C "$REPO" show "$c:$spec" 2>/dev/null || cat "$REPO/$spec" 2>/dev/null; }; echo; rp section-text "$1" "$2"; } > "$sf"
   why="$(rp gate-reviews "$REPO" "$STATE_DIR/reviews.log" "$ctree" "$sf" "$old")"; rm -f "$sf"
@@ -433,19 +456,31 @@ job_gate() {  # job_gate <handoff> <n>: the four checks of 5.3, then the merge i
     why="$(git -C "$GWT" diff --name-only --diff-filter=U | head -3 | tr '\n' ' ')"; git -C "$GWT" merge --abort 2> /dev/null; gate_clean
     gate_no "4: $br does not merge into $INTEG without conflicts (${why:-see git})"; return 1; fi
   vlog="$RD/$(date '+%Y%m%d-%H%M%S')-$NAME-verify-$2.log"; say "$NAME: section $2 — running Verify on the merge result"
-  lock_env; ( cd "$GWT" && env ${LENV[@]+"${LENV[@]}"} bash -c "$VERIFY" ) > "$vlog" 2>&1 < /dev/null; rc=$?   # under the lock too
+  # Under the lock too, in its own process group, with a time limit (AI_RELAY_VERIFY_TIMEOUT, default 1 h). In the background, so a
+  # signal to the runner reaches on_signal at once; anything Verify left behind is killed with its group.
+  lock_env; ( cd "$GWT" && exec env ${LENV[@]+"${LENV[@]}"} "$_PY" -c 'import os,sys; os.setpgid(0,0); os.execvp(sys.argv[1], sys.argv[1:])' \
+      perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "${AI_RELAY_VERIFY_TIMEOUT:-3600}" bash -c "$VERIFY" ) > "$vlog" 2>&1 < /dev/null & VPID=$!
+  wait "$VPID"; rc=$?; kill -KILL -- "-$VPID" 2>/dev/null; VPID=""
+  if [ "$rc" = 142 ]; then gate_clean; gate_no "4: Verify timed out after ${AI_RELAY_VERIFY_TIMEOUT:-3600} s (log $vlog)"; return 1; fi
   if [ "$rc" -ne 0 ]; then gate_clean; gate_no "4: Verify failed (exit $rc; log $vlog)"; return 1; fi
   if ! grep -q '[^[:space:]]' "$vlog"; then gate_clean; gate_no "4: Verify printed nothing, so nothing shows that tests ran (log $vlog)"; return 1; fi
-  if grep -Eiq "$ZERO_TESTS" "$vlog"; then gate_clean; gate_no "4: Verify ran zero tests (log $vlog)"; return 1; fi
+  if grep -Eiq "$ZERO_TESTS" "$vlog" && ! grep -Eiq "$SOME_TESTS" "$vlog"; then gate_clean; gate_no "4: Verify ran zero tests (log $vlog)"; return 1; fi
   git -C "$GWT" commit -q --no-verify -m "relay: merge section $2 ($br) into $INTEG" || { gate_clean; gate_no "4: the merge commit failed"; return 1; }
-  m="$(git -C "$GWT" rev-parse HEAD)"; rp state "$SF" set "pending:$REL=$2,$m"
+  m="$(git -C "$GWT" rev-parse HEAD)"
+  w="$(integ_checked_out)"; [ -z "$w" ] || { gate_clean; gate_no "4: $INTEG is checked out in $w (switch that worktree off it)"; return 1; }
+  # Bookkeeping order: pending, the ref, the runner's records, the handoff line, pending cleared. A crash at any point leaves either nothing
+  # done or a pending record that crash recovery completes.
+  rp state "$SF" set "pending:$REL=$2,$m"
   git -C "$REPO" update-ref "refs/heads/$INTEG" "$m" "$old" || { rp state "$SF" set "pending:$REL="; gate_clean; gate_no "4: $INTEG moved during the gate"; return 1; }
   [ "${AI_RELAY_CRASH_AT:-}" = merged ] && kill -KILL $$   # evals: a crash between the merge and the handoff update
-  rp set "$1" "$2" "Status=shipped" "Blocked=" "Merged=$m"; rp state "$SF" set "integ:$REL=$m" "merged:$REL#$2=$m" "pending:$REL="; gate_clean
+  rp state "$SF" set "integ:$REL=$m" "merged:$REL#$2=$m"
+  [ "${AI_RELAY_CRASH_AT:-}" = recorded ] && kill -TERM $$   # evals: a stop between the runner's records and the handoff line
+  rp set "$1" "$2" "Status=shipped" "Blocked=" "Merged=$m"; rp state "$SF" set "pending:$REL="; gate_clean
   say "$NAME: section $2 merged into $INTEG ($(git -C "$REPO" rev-parse --short "$m"))"; nlog "$NAME" "$REL" "$2" merged "$br into $INTEG: $m"; return 0; }
 job_report() {  # the final report (4.4): a last session writes it; when that fails, the runner writes a short one
   local f t0; f="$(dirname "$1")/$JOBN-report.md"; t0="$(now)"; N=report
   say "$NAME: the job is over — final report session"; run_session "/ai:loop $REL unattended job report"
+  reap_session "$LAST_SPID"; job_forged "$1" "$JSHIP0"
   if [ -s "$f" ] && [ "$(mtime "$f")" -ge "$t0" ]; then nlog "$NAME" "$REL" - report "$f"
   else rp report "$1" "$f"; say "$NAME: the report session wrote nothing — ai-relay wrote a short report: $f"; nlog "$NAME" "$REL" - report "written by ai-relay: $f"; fi; }
 

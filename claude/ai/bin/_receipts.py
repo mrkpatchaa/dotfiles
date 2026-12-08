@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ai-relay run receipts (0.22.0; job receipts 0.23.0). Standard library only.
 
-  _receipts.py write <dir> <out.json> <repo> <handoff> <n> <outcome> <sec> <before> <after> [--accept-base B --build-base I]
+  _receipts.py write <dir> <out.json> <repo> <handoff> <n> <outcome> <sec> <before> <after> [--accept-base B --build-base I [--build-tip T]]
       One receipt per spec run: <dir>/<YYYY-MM-DD>/<repo>-<HHMMSS>-<n>.json, then that day's SUMMARY.md again.
       A job run (0.23.0) builds on the integration branch I and is accepted only in the job's Base B: it stores both.
   _receipts.py report <dir> [--days N]
@@ -125,7 +125,7 @@ def load_json(path):
         return {}
 
 
-def receipt(out_json, repo, handoff, n, outcome, sec, before, after, when, accept_base=None, build_base=None):
+def receipt(out_json, repo, handoff, n, outcome, sec, before, after, when, accept_base=None, build_base=None, build_tip=None):
     d = load_json(out_json)
     u = d.get("usage") or {}
     specs = handoff_specs(handoff)
@@ -146,7 +146,11 @@ def receipt(out_json, repo, handoff, n, outcome, sec, before, after, when, accep
         "cost_usd": d.get("total_cost_usd"), "turns": d.get("num_turns"), "session": d.get("session_id"),
         "tokens": {k: u.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")},
         "models": sorted((d.get("modelUsage") or {}).keys()),
-        **({"job": True, "accept_base": accept_base, "build_base": build_base} if accept_base else {}),
+        **({"job": True, "accept_base": accept_base, "build_base": build_base,
+            # no work: the branch tip was already in the integration branch as it stood when the session started (build_tip)
+            "no_work": bool(tip and repo and build_tip and subprocess.run(
+                ["git", "-C", repo, "merge-base", "--is-ancestor", tip, build_tip], capture_output=True).returncode == 0)}
+           if accept_base else {}),
     }
 
 
@@ -202,6 +206,8 @@ def verdict(r, today):
 
 def job_verdict(r, today, repo, tip):
     accept = r["accept_base"]
+    if r.get("no_work"):  # the tip was in the integration branch before the session: nothing of this run can be accepted
+        return "rejected" if (today - dt.date.fromisoformat(r["date"])).days >= JOB_PENDING_DAYS else "pending"
     if tip and repo and git(repo, "rev-parse", "--verify", "-q", "--end-of-options", accept) and subprocess.run(
             ["git", "-C", repo, "merge-base", "--is-ancestor", tip, accept], capture_output=True).returncode == 0:
         return "accepted"
@@ -285,7 +291,7 @@ def main(a):
         opt = dict(zip(a[10::2], a[11::2]))
         when = dt.datetime.now()
         print(save(rdir, receipt(out, repo, handoff, int(n), outcome, sec, before, after, when,
-                                 opt.get("--accept-base"), opt.get("--build-base")), when))
+                                 opt.get("--accept-base"), opt.get("--build-base"), opt.get("--build-tip")), when))
     elif len(a) >= 2 and a[0] == "report":
         days = int(a[a.index("--days") + 1]) if "--days" in a else 30
         report(a[1], days)

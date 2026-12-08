@@ -319,6 +319,13 @@ def gate_reviews(repo, log, ctree, slices_file, integ_tip=""):
                          "base": f[15] if len(f) > 15 and f[15] != "-" else ""})
     except OSError:
         pass
+    if sl and integ_tip:  # with slices, every path the section changes (docs/tasks/ left out) must be inside some slice
+        names = git("diff", "--name-only", integ_tip, ctree).stdout.split()
+        loose = [x for x in names if not x.startswith("docs/tasks/")
+                 and not any(x == c or x.startswith(c + "/") for c in covered)]
+        if loose:
+            more = f" and {len(loose) - 3} more" if len(loose) > 3 else ""
+            return f"{', '.join(loose[:3])}{more} changed and no review slice covers them"
     for name, paths in (sl or [("", [])]):
         label = f"slice {name}" if name else "the review"
         mine = [r for r in rows if r["slice"] == name and r["tree"] not in ("", "-")]
