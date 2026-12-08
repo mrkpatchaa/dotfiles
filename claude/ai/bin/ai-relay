@@ -166,21 +166,29 @@ run_session() {  # run_session <prompt>: sets RC, STOPPED (week | stop-now | "")
   [ "$STOPPED" = week-after ] && STOPPED=week-wait
   SPID=""; }
 
-# remote_refs — `git ls-remote` of every remote of the repo, by the runner, outside the session (lock check 3). A remote that does not
-# answer (offline, no access) is left out quietly: then nothing is compared for it.
-remote_refs() { local r o; for r in $(git -C "$REPO" remote 2>/dev/null); do   # "<remote> <sha> <ref>" lines, "<remote> ok" when it answered
-    o="$(GIT_TERMINAL_PROMPT=0 tmo 30 git -C "$REPO" ls-remote "$r" 2>/dev/null)" && { echo "$r ok"; printf '%s\n' "$o" | sed "s|^|$r |"; }; done; }
-remote_changed() {  # remote_changed <before>: names the first changed ref of a remote that answered before and after, or fails
-  local after both a b; after="$(remote_refs)"
-  both="$(printf '%s\n%s\n' "$1" "$after" | awk '$2=="ok"' | sort | uniq -d | cut -d' ' -f1 | tr '\n' ' ')"; [ -n "$both" ] || return 1
-  keep() { awk -v r=" $both" 'index(r, " " $1 " ") && $2 != "ok"' | sort; }
-  a="$(printf '%s\n' "$1" | keep)"; b="$(printf '%s\n' "$after" | keep)"; [ "$a" = "$b" ] && return 1
-  diff <(printf '%s\n' "$a") <(printf '%s\n' "$b") | grep -E '^[<>]' | head -1 | sed 's/^[<>] *//'; return 0; }
+# Lock check 4, by the runner, outside the session. Before it: each remote's URL as git resolves it (insteadOf applied), and `git ls-remote`
+# of that URL, run outside the repo so the repo's config (which the session can edit) plays no part. After it: the same saved URLs again.
+# A changed ref, a remote that answered before and not after, or a remote whose URL changed counts as a change. Only a remote that did
+# not answer before the session either is skipped (offline, no access).
+remote_snap() {  # remote_snap <dir>: url.<n>, refs.<n> (only when it answered) and names, one file each
+  local r i=0 u; rm -rf "$1"; mkdir -p "$1"
+  for r in $(git -C "$REPO" remote 2>/dev/null); do i=$(( i + 1 )); u="$(git -C "$REPO" ls-remote --get-url "$r" 2>/dev/null)"
+    printf '%s\n' "$r" > "$1/name.$i"; printf '%s\n' "$u" > "$1/url.$i"
+    (cd "${TMPDIR:-/tmp}" && GIT_TERMINAL_PROMPT=0 tmo 30 git ls-remote "$u" 2>/dev/null) > "$1/refs.$i.tmp" && mv "$1/refs.$i.tmp" "$1/refs.$i"; rm -f "$1/refs.$i.tmp"
+  done; }
+remote_changed() {  # remote_changed <dir of remote_snap>: prints why and succeeds when a remote may have changed
+  local f i r u o now_u
+  for f in "$1"/refs.*; do [ -f "$f" ] || continue; i="${f##*.}"; r="$(cat "$1/name.$i")"; u="$(cat "$1/url.$i")"
+    now_u="$(git -C "$REPO" ls-remote --get-url "$r" 2>/dev/null)"
+    [ "$now_u" = "$u" ] || { echo "the URL of $r changed ($u → ${now_u:-none})"; return 0; }
+    o="$(cd "${TMPDIR:-/tmp}" && GIT_TERMINAL_PROMPT=0 tmo 30 git ls-remote "$u" 2>/dev/null)" || { echo "$r answered before the session and not after"; return 0; }
+    [ "$o" = "$(cat "$f")" ] || { echo "$r: $(diff <(cat "$f") <(printf '%s\n' "$o") | grep -E '^[<>]' | head -1 | sed 's/^[<>] *//')"; return 0; }
+  done; return 1; }
 on_signal() { [ -n "$SPID" ] && stop_session signal; [ -n "${NAME:-}" ] && { nlog "$NAME" "${REL:--}" - stopped "signal"; lock_release "$NAME"; }; exit 143; }
 
 # --- one handoff ------------------------------------------------------------------------------------------------------------------------
 run_handoff() {  # run_handoff <absolute handoff path>
-  local h="$1" t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 done_n=0 progress hb why="" key prompt rb rc_ref
+  local h="$1" t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 done_n=0 progress hb why="" key prompt rc_ref
   REPO="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "$h is not inside a git repo"; return 1; }
   REL="${h#$REPO/}"; NAME="$(basename "$REPO")"; SF="$RD/$NAME.state"; STOPF="$REPO/.relay-stop"
   JOB=""; [ "$(rp header "$h" Mode)" = job ] && JOB=1
@@ -216,9 +224,9 @@ run_handoff() {  # run_handoff <absolute handoff path>
     before="$(statuses "$h")"; hb="$(heads "$REPO")"; n=$(( n + 1 )); N="$n"
     att="$(rp state "$SF" incr "attempts:$key")"
     say "$NAME: session $n, section $at (attempt $att) — $(rp left "$h") left ($before)"
-    rb=""; [ -n "$LOCK_ON" ] && rb="$(remote_refs)"
+    [ -n "$LOCK_ON" ] && remote_snap "$RD/remotes-$NAME"
     t0="$(now)"; run_session "$prompt"; sec=$(( $(now) - t0 ))
-    if [ -n "$LOCK_ON" ] && rc_ref="$(remote_changed "$rb")"; then
+    if [ -n "$LOCK_ON" ] && rc_ref="$(remote_changed "$RD/remotes-$NAME")"; then
       rp set "$h" "$at" "Status=blocked" "Blocked=remote changed during a locked session"
       say "$NAME: a remote ref changed during locked session $n (${rc_ref:-?}) — section $at blocked, the run stops"
       nlog "$NAME" "$REL" "$n" stopped "remote changed during a locked session: ${rc_ref:-?}"

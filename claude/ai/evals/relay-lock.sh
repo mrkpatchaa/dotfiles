@@ -46,9 +46,15 @@ check 'Lock: off in a job handoff does not undo the job lock' 'grep -q -- "--dis
 # ... and a lock recorded on stays on when a later handoff (or a session) drops the line
 setup; python3 -I "$bin/_relay.py" state "$STATE/relay/repo.state" set "lock:docs/tasks/b-handoff.md=1"; printf 'Lock: off\n\n%s\n' "$(cat "$H")" > "$H"; relay "$H"
 check 'a lock recorded on by an earlier run stays on' '! remote_has feat/s1 && grep -Eqx "push [1-9][0-9]*" "$T/res"'
-# a remote that stops answering during the session is not "changed" (compared only when it answered both times)
-setup; printf 'Lock: on\n\n%s\n' "$(cat "$H")" > "$H"; printf 'mv "$EVAL_T/remote.git" "$EVAL_T/remote.away"\n' >> "$T/session.sh"; relay "$H"; mv "$T/remote.away" "$T/remote.git"
-check 'a remote that stops answering does not block the section' '[ "$(status_of 1)" = shipped ]'
+# the remote check fails closed: a remote that answered before and not after, or whose URL the session changed, blocks the section;
+# only a remote that did not answer before the session either is skipped
+locked() { setup; printf 'Lock: on\n\n%s\n' "$(cat "$H")" > "$H"; }
+locked; printf 'mv "$EVAL_T/remote.git" "$EVAL_T/remote.away"\n' >> "$T/session.sh"; relay "$H"; mv "$T/remote.away" "$T/remote.git"
+check 'a remote that answered before and not after blocks the section' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "answered before the session and not after" "$T/out"'
+locked; git init -q --bare "$T/other.git"; printf 'git remote set-url origin "file://$EVAL_T/other.git"; git --git-dir="$EVAL_T/remote.git" update-ref refs/heads/sneaky2 "$(git rev-parse main)"\n' >> "$T/session.sh"; relay "$H"
+check 'a session that repoints the remote and pushes is still caught' '[ "$(blocked_of 1)" = "remote changed during a locked session" ] && grep -q "URL of origin changed" "$T/out"'
+locked; g remote add dead "file://$T/no-such.git"; relay "$H"
+check 'a remote that never answered is skipped (the section ships)' '[ "$(status_of 1)" = shipped ]'
 # 3) a remote ref that changes during a locked session stops the run and blocks the section
 setup; printf 'Lock: on\n\n%s\n' "$(cat "$H")" > "$H"; printf '## 2. s2\n- Branch: `feat/s2`\nStatus: approved\n' >> "$H"; touch "$T/sneak"; relay "$H"; rm -f "$T/sneak"
 check 'a remote change during a locked session blocks the section' '[ "$(status_of 1)" = blocked ] && [ "$(blocked_of 1)" = "remote changed during a locked session" ]'
