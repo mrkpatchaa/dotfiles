@@ -117,7 +117,7 @@ This is how izysend reviewed Plan 7 (about 20,000 lines), which one review could
 ### 4.4 Long jobs and the lock
 
 - Job mode is section 3.2.
-- **Final report, by the runner.** When no section up to `Stop after` is `approved` or `building`, the runner starts one last session: `/ai:loop <handoff> unattended job report`. It writes `docs/tasks/<job>-report.md`, under two pages, with izysend's sections: run it, proven, faked or skipped, needs the owner, provisional decisions, blocked specs, next. It runs even when every section is blocked. If that session fails, the runner writes a short report itself from the handoff's Status and Blocked lines.
+- **Final report, by the runner.** When no section up to `Stop after` is `approved` or `building`, the runner starts one last session: `/ai:loop <handoff> unattended job report`. It writes `docs/tasks/<job>-report.md`, under two pages, with izysend's sections: run it, proven, faked or skipped, needs the owner, provisional decisions, blocked specs, next. It runs even when every section is blocked. If that session fails, the runner writes a short report itself from the handoff's Status and Blocked lines. The report session gets the same checks as a build session: the lock's remote check around it, and the integration branch at the runner's recorded tip after it. A hit is added at the end of the report, and the run ends with a failure (review round 3).
 - **The lock guards against mistakes by the agent, not against an attacker.** It has three layers, all set by the runner for the session and everything it starts:
   1. **Tools:** `--disallowed-tools` from `AI_RELAY_LOCK_DENY`. Default: `Bash(git push:*) Bash(supabase link:*) Bash(supabase db push:*) Bash(wrangler deploy:*) Bash(eas:*) mcp__supabase mcp__expo mcp__claude_ai_GitHub_hub`.
   2. **Git, for every child process:** `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` set `url.relay-locked://.pushInsteadOf` for `git@github.com:`, `ssh://` and `https://`. Any `git push`, from a script, a subagent or `grunt-run`, then fails. Fetch still works. No repo file changes.
@@ -131,7 +131,7 @@ This is how izysend reviewed Plan 7 (about 20,000 lines), which one review could
 This applies to the weekly floor and to `--stop --now`.
 
 - The runner starts each session in its own process group, and exports `AI_RELAY_RUN=<run id>`.
-- `ai-bg start` records `AI_RELAY_RUN` with each job it starts. `ai-bg stop --run <id>` (new) stops those jobs and their process groups.
+- `ai-bg start` records `AI_RELAY_RUN` with each job it starts. `ai-bg stop --run <id>` (new) stops those jobs and their process groups. A job counts while its process group lives, also when its first process has exited.
 - To stop a session, the runner sends `TERM` to the group and runs `ai-bg stop --run <id>`. After 30 seconds it sends `KILL`. It waits until no process of the group or of those jobs is left, and only then releases the lock.
 - The next session reconciles the worktree first (section 4.2).
 
@@ -139,6 +139,8 @@ This applies to the weekly floor and to `--stop --now`.
 
 - The repo lock is a folder `lock-<repo>` with a file `pid` (the runner's PID and start time).
 - When the lock exists, the runner reads `pid`. If that process is gone, or its start time differs, the lock is stale: the runner logs it, removes it and takes it. Otherwise the start refuses, as today.
+- The runner replaces a stale lock under a short mutex folder `lock-<repo>.take` and reads `pid` again there, so two starters on one stale lock never both run. A mutex older than 60 seconds belongs to a starter that died and is removed. A runner removes only a lock whose `pid` holds its own PID and start time.
+- The lock folder also holds the run id and the process group of the running session or Verify. A runner that takes over a stale lock stops that group (unless the machine restarted since) and that run's `ai-bg` jobs before its first session.
 - The state file `$STATE_DIR/relay/<repo>.state` holds `pause_until`, the per-section counters and the run id. The runner writes it to a temporary file and renames it, so a crash never leaves half a file.
 
 ## 5. Parity with `/ai:loop`
@@ -183,7 +185,11 @@ The session does not merge. When it believes a spec is done, it writes `Merge-re
 
 Then the runner commits the merge, moves the integration branch to it, and writes `Merged: <merge commit>` and `Status: shipped` in the section. If any check fails, the runner writes `Status: blocked` and `Blocked: gate <check number>: <reason>`, and leaves the integration branch as it was.
 
-**Crash recovery.** On start, for each section with `Merge-ready:` but no `Merged:`, the runner checks whether `<commit>` is already in the integration branch. If so, it records the merge commit and `Status: shipped`. If not, it runs the gate again.
+A blocked section is never gated, whatever `Merge-ready:` line it has. When a session gives a blocked section another status, the runner sets it back. Only the owner reopens a section: between runs, they edit its `Status:` line back to `approved` and remove its `Blocked:` line.
+
+In check 4, a line that says no test ran (`[no tests to run]`, `no test files`, `0 tests` and the like) never counts as a line that shows tests ran. Under the lock, `Verify:` gets the session's remote check: a change blocks the section with `Blocked: gate 4: a remote changed during Verify under the lock` and stops the run.
+
+**Crash recovery.** On start, for each section with `Merge-ready:` but no `Merged:`, the runner checks whether `<commit>` is already in the integration branch. If so, it records the merge commit and `Status: shipped`. If not, it runs the gate again. The runner writes a pending record before it moves the integration branch and does not move it when that write fails. It clears the record only after its own merge record and the handoff line are both written. A failed write stops the run and keeps the record, so the next start completes the merge. At start, every merge the runner recorded must still be in the integration branch. A branch reset to an older tip refuses the start.
 
 ### 5.4 Unattended planning (opt-in)
 

@@ -6,7 +6,7 @@
 #        ai-bg wait <name> [seconds]        block up to <seconds> (AI_BG_WAIT, default 540): prints the output and exits with the command's
 #                                           code when it is done; prints "still running" and exits 124 when not. Call it again then.
 #        ai-bg status [name]                list jobs (running / exit code)
-#        ai-bg stop --run <id>              stop every running job started under AI_RELAY_RUN=<id>, with its process group: TERM, then KILL
+#        ai-bg stop --run <id>              stop each job of AI_RELAY_RUN=<id> whose group lives (leader gone or not): TERM, then KILL
 #                                           after AI_BG_STOP_GRACE seconds (30); returns when none is left (0.23.0, ai-relay's clean stop)
 # Waiting costs no model turns: one `wait` call blocks in the shell. A job whose process died without an exit code reads as exit 125.
 # Each job runs in its own process group (0.23.0), and records the AI_RELAY_RUN it was started under in <name>.run.
@@ -43,8 +43,10 @@ case "${1:-}" in
       if [ -f "$BG/$k.rc" ]; then echo "$k: exit $(cat "$BG/$k.rc")$r"; elif kill -0 "$(cat "$p")" 2>/dev/null; then echo "$k: running$r"; else echo "$k: died$r"; fi; done ;;
   stop)
     [ "${2:-}" = --run ] && [ -n "${3:-}" ] || { echo "usage: ai-bg stop --run <id>" >&2; exit 64; }
+    # A job counts while its process group lives, whatever its leader did: a leader that exited (and wrote .rc) can leave children behind.
+    # While the group lives its id cannot go to another process, so the pid file still names this job's group.
     run_jobs() { local p k; for p in "$BG"/*.run; do [ -f "$p" ] || continue; k="$(basename "$p" .run)"
-      [ "$(cat "$p")" = "$1" ] && [ -f "$BG/$k.pid" ] && [ ! -f "$BG/$k.rc" ] && kill -0 "$(cat "$BG/$k.pid")" 2>/dev/null && echo "$k"; done; }
+      [ "$(cat "$p")" = "$1" ] && [ -f "$BG/$k.pid" ] && kill -0 -- "-$(cat "$BG/$k.pid")" 2>/dev/null && echo "$k"; done; }
     any_alive() { local g; for g in $groups; do kill -0 -- "$g" 2>/dev/null && return 0; done; return 1; }
     sig() { local k p; for k in $(run_jobs "$2"); do p="$(cat "$BG/$k.pid")"; kill "-$1" -- "-$p" 2>/dev/null; kill "-$1" $(_tree "$p") 2>/dev/null; echo "ai-bg: $1 → $k (pid $p)"; done; }
     groups=""; for k in $(run_jobs "$3"); do groups="$groups -$(cat "$BG/$k.pid")"; done
