@@ -51,7 +51,7 @@ alias cc-sonnet-solo="$_cc_caps CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 CLAUDE_CODE_S
 # ~0.15 %. Luna max reviews were not SHIP about as often as Sol (75 % vs 77 %), with fewer BLOCKs (4 % vs 11 %). Sol stays for focus reviews only.
 export CODEX_REVIEW_MODEL="gpt-6-luna"         # ordinary diff reviews, rechecks (/ai:loop Stage 5, /ai:ship); was gpt-6.1-sol medium
 export CODEX_REVIEW_EFFORT="max"
-export CODEX_REVIEW_MODEL_RISKY="gpt-6.1-sol"  # a full diff review with a focus (auth, money, data, migrations); rechecks stay on Luna
+export CODEX_REVIEW_MODEL_RISKY="gpt-6.2-sol"  # a full diff review with a focus (auth, money, data, migrations); rechecks stay on Luna
 export CODEX_REVIEW_EFFORT_RISKY="medium"      # was xhigh: 113 runs used ~60 % of the 10–17 Oct week
 export CODEX_REVIEW_MODEL_COMMIT="gpt-6-luna"  # the pre-commit hook: small diffs, many calls. Unset both to review commits on Sol.
 export CODEX_REVIEW_EFFORT_COMMIT="high"       # max is Luna's best mode but slower; the hook has 540 s
@@ -66,13 +66,13 @@ export CODEX_REVIEW_EFFORT_SPEC="max"
 # 2 Nov 2026: extended to the end of November (set to 1 Dec, the check is "before that day"). The owner still has Codex resets left.
 # 30 Nov 2026: extended to the end of December. Two full resets (weekly + 5-hour) remain. They expire on 12 Dec 20:22 and 26 Dec 04:58 UTC.
 export CODEX_BOOST_UNTIL="2027-01-01"
-export CODEX_REVIEW_MODEL_BOOST="gpt-6.1-sol"        # ordinary diff review, ~1.1–1.7 % of the week per run (Luna max ~0.15–0.3 %)
+export CODEX_REVIEW_MODEL_BOOST="gpt-6.2-sol"        # ordinary diff review, ~1.1–1.7 % of the week per run (Luna max ~0.15–0.3 %) · 6.2 Sol trial 10–17 Dec 2026 (hub backlog), was gpt-6.1-sol
 export CODEX_REVIEW_EFFORT_BOOST="medium"
-export CODEX_REVIEW_MODEL_RISKY_BOOST="gpt-6.1-sol"  # diff review with a focus. high sits between medium and xhigh (~1.9 % per run)
+export CODEX_REVIEW_MODEL_RISKY_BOOST="gpt-6.2-sol"  # diff review with a focus. high sits between medium and xhigh (~1.9 % per run)
 export CODEX_REVIEW_EFFORT_RISKY_BOOST="high"
 export CODEX_REVIEW_MODEL_SPEC_BOOST="gpt-6-astra"   # spec review, ~1.2 % per run ("Astra Light")
 export CODEX_REVIEW_EFFORT_SPEC_BOOST="low"
-export CODEX_REVIEW_MODEL_COMMIT_BOOST="gpt-6.1-sol"  # trial 10 Nov 2026: the commit hook on the boost too. Unset both to go back to Luna.
+export CODEX_REVIEW_MODEL_COMMIT_BOOST="gpt-6.2-sol"  # trial 10 Nov 2026: the commit hook on the boost too. Unset both to go back to Luna.
 export CODEX_REVIEW_EFFORT_COMMIT_BOOST="medium"     # Sol medium took 228-457 s on full diffs; the hook lane stops at 400 s, commit diffs are smaller
 # Weekly budget (plugin 0.5.1, after the 21–24 Sep week: Astra/Sol reviews spent a Plus week in 2.5 days, Luna reviews did not move the counter):
 # once Codex's last usage snapshot shows the 7-day window at 90 % or more, codex-review runs every review on gpt-6-luna high and says so in its
