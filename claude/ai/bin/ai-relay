@@ -411,7 +411,10 @@ run_handoff() {  # run_handoff <absolute handoff path>
     ses="$(rp state "$SF" incr "sessions:$key")"; done_n=$(( done_n + 1 ))
     after="$(statuses "$h")"
     if [ -n "$progress" ]; then idle=0; else idle=$(( idle + 1 )); fi
-    if [ "$RC" -ne 0 ]; then errs=$(( errs + 1 )); rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$after"
+    cap="$(json_field "$OUT" subtype)"; case "$cap" in error_max_turns) cap=turns ;; error_max_budget_usd) cap=budget ;; *) cap="" ;; esac
+    if [ "$RC" -ne 0 ] && [ -n "$cap" ]; then rcpt "$OUT" "$REPO" "$h" "$n" capped "$sec" "$before" "$after"   # its own cap, not an error (0.23.3)
+      say "$NAME: session $n hit its $cap cap (turns $TURNS, budget \$$BUDGET); the next session resumes the spec"; nlog "$NAME" "$REL" "$n" capped "$cap; ${sec}s; ${cost:+\$$cost; }${progress:-no progress}; $after; session $sid"
+    elif [ "$RC" -ne 0 ]; then errs=$(( errs + 1 )); rcpt "$OUT" "$REPO" "$h" "$n" error "$sec" "$before" "$after"
       say "$NAME: claude exited $RC ($(tail -c 300 "$ERR" | tr '\n' ' '))"; nlog "$NAME" "$REL" "$n" error "exit $RC; ${sec}s; ${cost:+\$$cost; }${progress:-no progress}; $after"
       [ "$errs" -ge 2 ] && { why=errors; break; }
     elif [ -z "$progress" ]; then rcpt "$OUT" "$REPO" "$h" "$n" no-progress "$sec" "$before" "$after"

@@ -65,7 +65,8 @@ for line in open(sys.argv[1],errors="replace"):
     if d.get("type")=="result": res=d
 if res is None: sys.exit(2)
 open(sys.argv[2],"w").write(str(res.get("result") or ""))
-sys.exit(1 if res.get("is_error") or res.get("subtype","success")!="success" else 0)' "$out" "$txt"; local prc=$?
+st=res.get("subtype","success")
+sys.exit(3 if st in ("error_max_turns","error_max_budget_usd") else 1 if res.get("is_error") or st!="success" else 0)' "$out" "$txt"; local prc=$?
   if [ $rc -eq 0 ] && [ $prc -eq 0 ]; then
     echo "WORKER: claude $CLAUDE_MODEL (effort $CLAUDE_EFFORT; $why)"; note_last grunt-run "$lane" done "$AGENT"; cat "$txt"; echo
     rm -f "$out" "$err" "$txt" "$out.prompt"; exit 0; fi
@@ -74,6 +75,9 @@ sys.exit(1 if res.get("is_error") or res.get("subtype","success")!="success" els
     echo "grunt-run: $lane is at its limit — back $(lane_back "$lane")" >&2
   elif [ $rc -eq 201 ]; then mark_limited "$lane" stalled
   elif [ $rc -eq 202 ]; then mark_limited "$lane" timeout
+  elif [ $prc -eq 3 ]; then   # its own turn cap (GRUNT_CLAUDE_MAX_TURNS), not a failure of the lane (0.23.3)
+    echo "grunt-run: $lane hit its turn cap (--max-turns $CLAUDE_TURNS) before it finished. The brief may be too big for one run: split it, or raise GRUNT_CLAUDE_MAX_TURNS." >&2
+    note_last grunt-run "$lane" capped "$AGENT"; rm -f "$out" "$err" "$txt" "$out.prompt"; return 1
   else echo "grunt-run: $lane failed (exit $rc). $(head -c 600 "$txt" 2>/dev/null) $(tail -c 600 "$err" 2>/dev/null)" >&2; fi
   note_last grunt-run "$lane" failed "$AGENT"
   rm -f "$out" "$err" "$txt" "$out.prompt"; return 1; }

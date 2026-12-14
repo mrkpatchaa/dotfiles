@@ -230,17 +230,17 @@ def report(rdir, days):
     if not rows:
         print(f"receipts: no run in the last {days} days ({rdir})")
         return
-    counts = {"accepted": 0, "rejected": 0, "pending": 0, "failed": 0, "retried": 0}
+    counts = {"accepted": 0, "rejected": 0, "pending": 0, "failed": 0, "retried": 0, "capped": 0}
     cost = 0.0
     for r in rows:
         o = r.get("outcome")
-        v = verdict(r, today) if o == "ok" else ("retried" if o == "limit" else "failed")
+        v = verdict(r, today) if o == "ok" else {"limit": "retried", "capped": "capped"}.get(o, "failed")
         counts[v] += 1
         cost += r.get("cost_usd") or 0
         print(f"{r['date']}  {r.get('repo')}  {r.get('spec') or '?'}  {o}  {v}  {money(r.get('cost_usd'))}")
     per = money(cost / counts["accepted"]) if counts["accepted"] else "none accepted"
     print(f"receipts ({days} days): {len(rows)} runs, {counts['accepted']} accepted, {counts['rejected']} rejected, "
-          f"{counts['pending']} pending, {counts['failed']} failed (no progress or error), {counts['retried']} hit a limit, "
+          f"{counts['pending']} pending, {counts['failed']} failed (no progress or error), {counts['retried']} hit a limit, {counts['capped']} hit a turn or budget cap, "
           f"{money(cost)}, {per} per accepted spec")
 
 
