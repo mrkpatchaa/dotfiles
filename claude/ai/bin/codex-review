@@ -37,6 +37,7 @@
 # Exit:  0 = review printed (first line: REVIEWER: <who>)   75 = no reviewer reachable   64 = usage   66 = file missing
 set -u
 . "$(cd "$(dirname "$0")" && pwd)/_common.sh"
+T_FILE="${CODEX_TIERS_FILE-$_BIN/../codex-tiers.sh}"; [ -n "$T_FILE" ] && . "$T_FILE"   # the tiers, in any shell (0.23.8); a value already in the env wins. CODEX_TIERS_FILE="" skips it (the evals)
 # Review lane: 1500 s, budget 2100 s (0.13.1; were 1200/1500). On 28 Sep–4 Oct the longest finished loop review took 1203 s, 6 were
 # killed at the limit, and since 0.13.0 a call may first wait for a Codex slot. The commit hook still passes its own 400/540.
 LANE_TIMEOUT="${AI_LANE_TIMEOUT:-1500}"

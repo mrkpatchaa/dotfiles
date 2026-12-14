@@ -44,40 +44,8 @@ alias cc-opus="$_cc_caps CLAUDE_CODE_SUBAGENT_MODEL=opus claude --remote-control
 alias cc-sonnet="$_cc_caps CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 CLAUDE_CODE_SUBAGENT_MODEL=sonnet claude --remote-control --model sonnet --effort high --advisor opus"
 alias cc-sonnet-solo="$_cc_caps CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 CLAUDE_CODE_SUBAGENT_MODEL=sonnet claude --remote-control --model sonnet --effort high"   # the old cc-sonnet, for comparing /usage
 
-# Codex review tiers (read by codex-review, so also by the commit hook, /ai:loop and /ai:ship). Plus quota is the scarce budget.
-# Ids from OpenAI's model list (22 Sep 2026: GPT-6 Sol and Luna on Plus, half the price of the 5.6 pair). Needs a Codex CLI that lists them
-# under /model — update Codex first. Astra is left out: OpenAI puts Sol at Astra-level reliability; set the risky tier to gpt-6-astra if you disagree.
-# 0.16.0 (17 Oct 2026, Codex rollouts 10–17 Oct): per review, Sol xhigh took ~1.9 % of the week, Sol medium ~1.1 %, Astra low ~1.2 %, Luna max
-# ~0.15 %. Luna max reviews were not SHIP about as often as Sol (75 % vs 77 %), with fewer BLOCKs (4 % vs 11 %). Sol stays for focus reviews only.
-export CODEX_REVIEW_MODEL="gpt-6-luna"         # ordinary diff reviews, rechecks (/ai:loop Stage 5, /ai:ship); was gpt-6.1-sol medium
-export CODEX_REVIEW_EFFORT="max"
-export CODEX_REVIEW_MODEL_RISKY="gpt-6.2-sol"  # a full diff review with a focus (auth, money, data, migrations); rechecks stay on Luna
-export CODEX_REVIEW_EFFORT_RISKY="medium"      # was xhigh: 113 runs used ~60 % of the 10–17 Oct week
-export CODEX_REVIEW_MODEL_COMMIT="gpt-6-luna"  # the pre-commit hook: small diffs, many calls. Unset both to review commits on Sol.
-export CODEX_REVIEW_EFFORT_COMMIT="high"       # max is Luna's best mode but slower; the hook has 540 s
-export CODEX_REVIEW_EFFORT_CHEAP="max"         # the weekly-budget downgrade tier (Luna): loop reviews have 35 min, so use Luna's best mode (0.5.3; was high)
-# Spec reviews: Luna max since 0.16.0 (the Astra-low trial of 7–17 Oct cost ~1.2 % of the week per review, Luna max ~0.24 %).
-export CODEX_REVIEW_MODEL_SPEC="gpt-6-luna"
-export CODEX_REVIEW_EFFORT_SPEC="max"
-# Boost (0.21.0, 20 Oct 2026). OpenAI's 28-day pledge (from 4 Oct: an improvement or a full Codex reset each day, until about 1 Nov) resets the
-# window every few days. 13–20 Oct: three windows ended early, at 82 %, 91 % and 35 % (the last two under these Luna tiers, ~17 points a day).
-# The 0.15 tiers spent ~40 points a day, about one window per reset. So until CODEX_BOOST_UNTIL, full diff and spec reviews use them again.
-# Rechecks and the commit hook stay on Luna. The 90 % downgrade still applies. Past the date, or with CODEX_BOOST_UNTIL unset, the tiers above apply.
-# 2 Nov 2026: extended to the end of November (set to 1 Dec, the check is "before that day"). The owner still has Codex resets left.
-# 30 Nov 2026: extended to the end of December. Two full resets (weekly + 5-hour) remain. They expire on 12 Dec 20:22 and 26 Dec 04:58 UTC.
-export CODEX_BOOST_UNTIL="2027-01-01"
-export CODEX_REVIEW_MODEL_BOOST="gpt-6.2-sol"        # ordinary diff review, ~1.1–1.7 % of the week per run (Luna max ~0.15–0.3 %) · 6.2 Sol trial 10–17 Dec 2026 (hub backlog), was gpt-6.1-sol
-export CODEX_REVIEW_EFFORT_BOOST="medium"
-export CODEX_REVIEW_MODEL_RISKY_BOOST="gpt-6.2-sol"  # diff review with a focus. high sits between medium and xhigh (~1.9 % per run)
-export CODEX_REVIEW_EFFORT_RISKY_BOOST="high"
-export CODEX_REVIEW_MODEL_SPEC_BOOST="gpt-6-astra"   # spec review, ~1.2 % per run ("Astra Light")
-export CODEX_REVIEW_EFFORT_SPEC_BOOST="low"
-export CODEX_REVIEW_MODEL_COMMIT_BOOST="gpt-6.2-sol"  # trial 10 Nov 2026: the commit hook on the boost too. Unset both to go back to Luna.
-export CODEX_REVIEW_EFFORT_COMMIT_BOOST="medium"     # Sol medium took 228-457 s on full diffs; the hook lane stops at 400 s, commit diffs are smaller
-# Weekly budget (plugin 0.5.1, after the 21–24 Sep week: Astra/Sol reviews spent a Plus week in 2.5 days, Luna reviews did not move the counter):
-# once Codex's last usage snapshot shows the 7-day window at 90 % or more, codex-review runs every review on gpt-6-luna high and says so in its
-# REVIEWER line. Tune with CODEX_WEEKLY_DOWNGRADE_AT (0 = off), CODEX_REVIEW_MODEL_CHEAP, CODEX_REVIEW_EFFORT_CHEAP. The commit hook keeps the
-# _COMMIT model even when jev-triage says ADVERSARIAL (CODEX_REVIEW_MODEL_COMMIT_RISKY overrides). `ai-limits` shows the week, `ai-limits log` the calls.
+# Codex review tiers: in claude/ai/codex-tiers.sh since 0.23.8 (codex-review reads it itself, whatever the shell).
+[ -f "$HOME/devs/dotfiles/claude/ai/codex-tiers.sh" ] && source "$HOME/devs/dotfiles/claude/ai/codex-tiers.sh"
 # 0.5.2: a stored Codex limit (or a snapshot that would downgrade) older than CODEX_RECHECK_EVERY (1800 s) is re-checked with a one-word Luna turn
 # before it is believed — limits get reset, credits get bought. CODEX_RECHECK=0 trusts the stored date instead.
 
