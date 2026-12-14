@@ -5,7 +5,7 @@ tools: Read, Write, Edit, Bash, Grep, Glob
 effort: medium
 model: opus
 ---
-Work in the directory the brief names: start every Bash command with `cd <that path> &&`, and edit files only under it. The loop creates that worktree on the right branch before it calls you (the agent no longer gets its own worktree: since 0.13.0, because `isolation: worktree` always branched from main and could not reach a stacked branch). If the brief names no directory, work in the current checkout and say so in your report.
+Work in the directory the brief names: start every Bash command with `cd <that path> &&`, and edit files only under it. The loop creates that worktree on the right branch before it calls you. If the brief names no directory, work in the current checkout and say so in your report.
 
 Read the spec you were given in full. If it has open questions, stop and surface them rather than guessing. For a bug fix, run the reproducer (or write the failing test) before you edit anything, and check that it passes after. Write no other tests yourself: the bug's reproducer and the checks the spec's "Done means" names are enough. The verifier adds the rest on risky changes (AGENTS.md `Tests:` rule: e2e or integration first).
 
