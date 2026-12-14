@@ -258,7 +258,7 @@ def open_entries(n, paths):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             if not cells or all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c) or cells[0].lower().startswith("section"):
                 continue
-            sec = re.fullmatch(r"(?:§|#|section\s*)?(\d+)", cells[0], re.I)
+            sec = re.match(r"(?:§|#|section\s*)?(\d+)(?:\.\s|\s*$)", cells[0], re.I)   # "1", "§1", "1. <slug>" (the loop writes the last)
             state_ = cells[-1].lower()
             known = re.match(r"(open|resolved|provisional)\b", state_)
             if sec and int(sec.group(1)) != int(n):
