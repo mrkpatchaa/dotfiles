@@ -21,6 +21,7 @@
 #   AI_RELAY_SESSIONS_PER_SPEC=3  sessions that ended without a limit, per spec    AI_RELAY_MAX_ATTEMPTS=5  every session, per spec
 #   AI_RELAY_IDLE=2           stop a handoff after this many sessions in a row with no progress (no Status change, no new commit)
 #   AI_RELAY_LOCK=0|1         the lock (default: on in job mode); _LOCK_DENY, _LOCK_UNSET (see the README)
+#   AI_RELAY_REMOTE_IGNORE='refs/heads/renovate/*'   remote refs the lock's remote check leaves out (bot branches; default none)
 #   AI_RELAY_ON_OPEN=stop     job mode: `continue` goes on with the sections that do not depend on a blocked one
 #   AI_RELAY_BG_WAIT=0        ms; above 0 sets CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS, and the loop may run the implementer in the background
 #   AI_RELAY_RECEIPTS=~/devs/.ai-relay/receipts   AI_RELAY_REPOS=~/devs (--backfill)   AI_RELAY_JOB_PENDING_DAYS=30
@@ -282,6 +283,13 @@ CRED_N=0
 iso() { env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 XDG_CONFIG_HOME="$EMPTYD" "$@"; }
 lsr() { (cd "$EMPTYD" && iso GIT_DIR=/nonexistent GIT_TERMINAL_PROMPT=0 perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 30 \
           git ${CREDS[@]+"${CREDS[@]}"} ls-remote -- "$1" 2> "$EMPTYD/.err"); }
+# AI_RELAY_REMOTE_IGNORE: space-separated globs of remote refs that lock check 4 leaves out, for branches a bot pushes on its own
+# schedule (`refs/heads/renovate/*`). Read once, from the runner's environment, never from a file a session could edit. A session
+# can push to a ref left out without this check seeing it: the deny list and the rewritten push URLs still stand in front of that.
+REMOTE_IGNORE="${AI_RELAY_REMOTE_IGNORE:-}"
+refs_kept() ( set -f; while IFS=$'\t' read -r sha ref; do [ -n "$sha" ] || continue; skip=""
+    for g in $REMOTE_IGNORE; do case "$ref" in $g) skip=1; break ;; esac; done
+    [ -n "$skip" ] || printf '%s\t%s\n' "$sha" "$ref"; done )
 auth_failed() { grep -Eiq 'authentication failed|could not read (username|password)|terminal prompts disabled|permission denied|returned error: 40[13]|access denied' "$EMPTYD/.err" 2>/dev/null; }
 # cfg_digest — the repo's config files as git reads them for this repo: the common dir's config and config.worktree, every worktree's
 # config.worktree, and their include targets. The loop's own `branch.<b>.ai-loop` line is left out (Stage 3 writes it).
@@ -299,7 +307,7 @@ remote_snap() {
   local r i=0; SN_NAMES=(); SN_RAW=(); SN_URL=(); SN_OK=(); SN_REFS=()
   for r in $(git -C "$REPO" remote 2>/dev/null); do
     SN_NAMES[$i]="$r"; SN_RAW[$i]="$(raw_url "$r")"; SN_URL[$i]="$(git -C "$REPO" ls-remote --get-url "$r" 2>/dev/null)"
-    if SN_REFS[$i]="$(lsr "${SN_URL[$i]}")"; then SN_OK[$i]=1
+    if SN_REFS[$i]="$(set -o pipefail; lsr "${SN_URL[$i]}" | refs_kept)"; then SN_OK[$i]=1
     elif [ "$CRED_N" = 0 ] && auth_failed; then SN_OK[$i]=auth; SN_REFS[$i]=""   # no helper kept: an auth failure is no reason to skip
     else SN_OK[$i]=0; SN_REFS[$i]=""; fi; i=$(( i + 1 )); done
   SN_N="$i"; SN_CFG="$(cfg_digest)"; SN_SUM="$(snap_digest)"; }
@@ -321,7 +329,7 @@ remote_changed() {  # prints why and succeeds when a remote may have changed
   i=0; while [ "$i" -lt "$SN_N" ]; do
     if [ "${SN_OK[$i]}" = auth ]; then echo "${SN_NAMES[$i]} needs a login and no known credential helper is set: cannot prove it unchanged"; return 0; fi
     if [ "${SN_OK[$i]}" = 1 ]; then
-      o="$(lsr "${SN_URL[$i]}")" || { echo "${SN_NAMES[$i]} answered before the session and not after"; return 0; }
+      o="$(set -o pipefail; lsr "${SN_URL[$i]}" | refs_kept)" || { echo "${SN_NAMES[$i]} answered before the session and not after"; return 0; }
       [ "$o" = "${SN_REFS[$i]}" ] || { echo "${SN_NAMES[$i]}: $(diff <(printf '%s\n' "${SN_REFS[$i]}") <(printf '%s\n' "$o") | grep -E '^[<>]' | head -1 | sed 's/^[<>] *//')"; return 0; }
     fi; i=$(( i + 1 )); done
   return 1; }
