@@ -14,7 +14,7 @@
 # Options: --parallel 2   handoffs of different repos side by side (default 1, at most 2)   --max-specs N  sessions per handoff (20)
 #          --dry-run      say what would run, start nothing
 # Env (a handoff header line wins over its variable for that handoff):
-#   AI_RELAY_MODEL=opus  _EFFORT=high  _PERMISSION=auto  _MAX_TURNS=400  _AUTOCOMPACT=250000  _BUDGET=40 (--max-budget-usd per session, 0 = none)
+#   AI_RELAY_MODEL=opus  _EFFORT=high (an `Effort:` header line overrides it)   _PERMISSION=auto  _MAX_TURNS=400  _AUTOCOMPACT=250000  _BUDGET=40 (--max-budget-usd per session, 0 = none)
 #   AI_RELAY_MAX_WAIT=0       longest limit wait in seconds; 0 = wait for any reset, however far
 #   AI_RELAY_WEEK_FLOOR=15    pause when less than this % of the week is left (0 = off); _WEEK_KILL=1 stops the running session then
 #   AI_RELAY_WEEK_EVERY=600   seconds between /usage readings while a session runs
@@ -29,7 +29,7 @@
 set -u
 . "$(cd "$(dirname "$0")" && pwd)/_common.sh"
 RD="$STATE_DIR/relay"; LOG="$STATE_DIR/relay.log"; SELF="$_BIN/ai-relay"
-MODEL="${AI_RELAY_MODEL:-opus}"; EFFORT="${AI_RELAY_EFFORT:-high}"; PERM="${AI_RELAY_PERMISSION:-auto}"; TURNS="${AI_RELAY_MAX_TURNS:-400}"
+MODEL="${AI_RELAY_MODEL:-opus}"; EFFORT0="${AI_RELAY_EFFORT:-high}"; EFFORT="$EFFORT0"; PERM="${AI_RELAY_PERMISSION:-auto}"; TURNS="${AI_RELAY_MAX_TURNS:-400}"
 ACW="${AI_RELAY_AUTOCOMPACT:-250000}"; BUDGET="${AI_RELAY_BUDGET:-40}"; MAXWAIT="${AI_RELAY_MAX_WAIT:-0}"
 FLOOR="${AI_RELAY_WEEK_FLOOR:-15}"; WEEK_KILL="${AI_RELAY_WEEK_KILL:-1}"; WEEK_EVERY="${AI_RELAY_WEEK_EVERY:-600}"
 PER_SPEC="${AI_RELAY_SESSIONS_PER_SPEC:-3}"; MAX_ATT="${AI_RELAY_MAX_ATTEMPTS:-5}"; IDLE_MAX="${AI_RELAY_IDLE:-2}"
@@ -330,7 +330,7 @@ on_signal() { [ -n "$LOCK_MUTEX" ] && rmdir "$LOCK_MUTEX" 2>/dev/null; [ -n "$SP
 
 # --- one handoff ------------------------------------------------------------------------------------------------------------------------
 run_handoff() {  # run_handoff <absolute handoff path>
-  local h="$1" t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 done_n=0 progress hb why="" key prompt rc_ref
+  local h="$1" he t0 sec before after cost sid w at e att ses idle=0 errs=0 n=0 done_n=0 progress hb why="" key prompt rc_ref
   REPO="$(cd "$(dirname "$h")" && git rev-parse --show-toplevel 2>/dev/null)" || { say "$h is not inside a git repo"; return 1; }
   REL="${h#$REPO/}"; NAME="$(basename "$REPO")"; SF="$RD/$NAME.state"; STOPF="$REPO/.relay-stop"
   JOB=""; [ "$(job_hval "$h" Mode)" = job ] && JOB=1; job_reset   # nothing of an earlier job handoff leaks into this one
@@ -342,6 +342,12 @@ run_handoff() {  # run_handoff <absolute handoff path>
   [ "$(rp header "$h" Lock | tr '[:upper:]' '[:lower:]')" = on ] && LOCK_ON=1
   [ "$(rp state "$SF" get "lock:$REL")" = 1 ] && LOCK_ON=1
   [ "$DRY" = 1 ] || rp state "$SF" set "lock:$REL=${LOCK_ON:-0}"
+  # Effort (0.23.4): an `Effort:` header line wins over AI_RELAY_EFFORT for this handoff, read once here like the lock, so a session
+  # that edits the line changes the next run, never this one. An unknown word keeps the variable's level and says so.
+  EFFORT="$EFFORT0"; he="$(rp header "$h" Effort | tr '[:upper:]' '[:lower:]')"
+  case "$he" in "") ;; low|medium|high|xhigh|max) EFFORT="$he" ;;
+    *) say "$NAME: Effort: $he is not low, medium, high, xhigh or max — using $EFFORT0" ;; esac
+  [ "$EFFORT" = "$EFFORT0" ] || say "$NAME: effort $EFFORT (the handoff's Effort: line)"
   trap on_signal INT TERM HUP
   RUN="$NAME-$(date '+%Y%m%d-%H%M%S')-$$"; [ "$DRY" = 1 ] || { rp state "$SF" set "run=$RUN"; lock_note run || { say "$NAME: could not write the run id into the lock — not starting"; lock_release "$NAME"; trap - INT TERM HUP; return 1; }; }
   GHDIR="$RD/gh-empty"
