@@ -15,6 +15,8 @@ check 'Codex form still read (try again in 2h)' '[ "$(got "Try again in 2 hours"
 printf 'Current session: 3%% used\nCurrent week (all models): 86%% used · resets Dec 4 at 9am (Africa/Casablanca)\n' > "$T/usage"
 check 'week: used % and reset epoch from /usage' '[ "$(LIMITS_NOW=$NOW python3 -I "$bin/_limits.py" week "$T/usage")" = "86 $(exp Africa/Casablanca 2026 12 4 9 0)" ]'
 check 'week: reads stdin too' '[ "$(LIMITS_NOW=$NOW python3 -I "$bin/_limits.py" week < "$T/usage" | cut -d" " -f1)" = 86 ]'
+printf 'Current week (all models): 43%% used · day 1 of 7 · resets Dec 4 at 9am (Africa/Casablanca)\n' > "$T/usage2"
+check 'week: the "day N of 7" form (0.23.7)' '[ "$(LIMITS_NOW=$NOW python3 -I "$bin/_limits.py" week "$T/usage2")" = "43 $(exp Africa/Casablanca 2026 12 4 9 0)" ]'
 check 'week: nothing on unreadable output' '[ -z "$(echo "Unknown skill: usage" | python3 -I "$bin/_limits.py" week)" ]'
 [ "$fail" = 0 ] && echo "PASS"
 exit "$fail"
