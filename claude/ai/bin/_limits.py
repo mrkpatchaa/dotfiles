@@ -208,8 +208,9 @@ def window_name(w):
 
 
 def parse_week(text):
-    """(used %, reset epoch) of "Current week (all models): 76% used · resets Dec 12 at 9am (Africa/Casablanca)", or None."""
-    m = re.search(r"Current week \(all models\):?\s*(\d{1,3})%\s*used\s*[·•|,-]?\s*resets\s+([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+"
+    """(used %, reset epoch) of "Current week (all models): 76% used · resets Dec 12 at 9am (Africa/Casablanca)", or None.
+    Since about 14 Dec 2026 the line has "day 1 of 7 ·" before "resets": both forms parse (0.23.7)."""
+    m = re.search(r"Current week \(all models\):?\s*(\d{1,3})%\s*used\s*[·•|,-]?\s*(?:day\s+\d+\s+of\s+\d+\s*[·•|,-]?\s*)?resets\s+([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+"
                   r"(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])(?:\s*\(([^)]+)\))?", text)
     if not m:
         return None
