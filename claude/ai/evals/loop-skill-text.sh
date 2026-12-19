@@ -30,7 +30,6 @@ has '5.1 Stage 4 focus and tier rule' 'A focus also selects the stronger Codex t
 has '5.1 Stage 5 two rounds' 'Never start a third round'
 has '5.1 exit 75 fallback' 'If it exits with code 75, no external reviewer is reachable'
 has '5.1 review notes' '`docs/tasks/review-notes/<branch>.md`'
-has '5.1 ADVISOR lines' 'the `ADVISOR:` lines of the implementer and the verifier'
 has '5.1 patterns line on my yes' 'Add it only on my yes'
 has '5.1 gotchas line on my yes' 'add it only on my yes'
 has '5.1 never merge' 'Never merge. Report, in this order'

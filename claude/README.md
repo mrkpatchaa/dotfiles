@@ -45,10 +45,9 @@ The marketplace is a local directory, so the plugin loads in place: edit anythin
 
 | Alias | Main | Subagents |
 | --- | --- | --- |
-| `cc-opus` | `opus[1m]` (Opus 5.5, 1M context), `$CC_OPUS_EFFORT` (default medium), with `--advisor fable` (trial since 5 Oct 2026; `/advisor off` mid-session). The daily driver. | Each agent file decides (`CLAUDE_CODE_SUBAGENT_MODEL=opus` only covers agents that name no model). |
+| `cc-opus` | `opus[1m]` (Opus 5.5, 1M context), `$CC_OPUS_EFFORT` (default medium), no advisor (0.23.9). The daily driver. | Each agent file decides (`CLAUDE_CODE_SUBAGENT_MODEL=opus` only covers agents that name no model). |
 | `cc-fable` | Fable, high. For what Opus gets wrong. | Same as cc-opus. |
-| `cc-sonnet` | Sonnet, high, with `--advisor opus`. | Forced to Sonnet. |
-| `cc-sonnet-solo` | Sonnet, high, no advisor. | Forced to Sonnet. |
+| `cc-sonnet` | Sonnet, high. Short, cheaper sessions. | Forced to Sonnet. |
 
 All four start with `--remote-control` (0.14.10), so each session shows up at claude.ai/code and in the Claude app. Plain `claude` and `claude -p` stay off.
 
@@ -244,6 +243,7 @@ Report-first pruning of low-value tests: tests that restate the code, copied fix
 
 ## Changelog
 
+- **0.23.9** (19 Dec 2026): no advisor anywhere. Claude Code deprecated the Advisor and turns it off on 5 Jan 2027. `cc-opus` drops `--advisor fable` and `cc-sonnet` drops `--advisor opus`. `cc-sonnet-solo` is gone, because it is now the same as `cc-sonnet`. The `implementer` and `verifier` no longer consult an advisor or report an `ADVISOR:` line, and the `/ai:loop` report no longer carries it. For a session that needs stronger judgment, start `cc-fable`.
 - **0.23.8** (14 Dec 2026): the Codex tiers move from `aliases.zsh` to `ai/codex-tiers.sh`, which `codex-review` reads itself. Why: the 14 Dec mojatable relay was started by a bash script in a Rex pane, so it never loaded `aliases.zsh`. Its diff reviews and its recheck ran on the `config.toml` model (`gpt-6-astra`) at 3 to 4 points of the week each, and one took the week from 96 % to 100 %. The spec boost tier moves from Astra low to Sol medium, like the other boost tiers: two Astra spec reviews on 13 Dec cost 3 to 4 points each, not the 1.2 % measured in October. New check `evals/codex-tiers.sh`.
 - **0.23.7** (14 Dec 2026): the weekly floor reads `/usage` again. Claude Code now prints "day 1 of 7 ·" before "resets" on the week line, so `_limits.py week` found nothing and every relay reading on 14 Dec logged `week unknown`: the floor never paused a run. Both forms parse now. New case in `evals/limits-reset.sh`.
 - **0.23.6** (14 Dec 2026): the open findings reader (`_relay.py open-entries`, merge gate check 3) reads a Section cell written as `<n>. <slug>`, the form `/ai:loop` writes. Before, such a row matched no section, so it counted as an unreadable open entry for every section, resolved or not, and the gate could never pass. Found in the mojatable passport job before any merge. Check: `evals/relay-open-entries.sh` (fails on 0.23.5).
