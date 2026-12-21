@@ -84,7 +84,7 @@ common_dir() { (cd "${1:-.}" 2>/dev/null && cd "$(git rev-parse --git-common-dir
 tracked_tree() { local idx t; idx="$(mktemp)"; rm -f "$idx"; cp "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null   # tracked files as they are now
   t="$(GIT_INDEX_FILE="$idx" git add -u -- :/ >/dev/null 2>&1 && GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null)"; rm -f "$idx"; printf '%s' "$t"; }
 tree_minus_tasks() { local idx t; idx="$(mktemp)"; rm -f "$idx"
-  t="$(GIT_INDEX_FILE="$idx" git read-tree "$1" 2>/dev/null && { GIT_INDEX_FILE="$idx" git rm -r -q --cached --ignore-unmatch -- ':/docs/tasks' >/dev/null 2>&1; GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null; })"
+  t="$(GIT_INDEX_FILE="$idx" git read-tree "$1" 2>/dev/null && { GIT_INDEX_FILE="$idx" git rm -r -q -f --cached --ignore-unmatch -- ':/docs/tasks' >/dev/null 2>&1; GIT_INDEX_FILE="$idx" git write-tree 2>/dev/null; })"
   rm -f "$idx"; printf '%s' "$t"; }
 work_tree() { local idx t; idx="$(mktemp)"; rm -f "$idx"; cp "$(git rev-parse --git-path index 2>/dev/null)" "$idx" 2>/dev/null
   # docs/tasks/review-notes/ is written by codex-review after the snapshot (0.18.0): left out, or no tree would ever match the stamp again
