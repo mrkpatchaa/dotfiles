@@ -22,6 +22,7 @@ The marketplace is a local directory, so the plugin loads in place: edit anythin
 | `implementer` | Builds from the spec in the worktree the loop names. Opus, effort medium. |
 | `verifier` | Runs the feature and adds edge-case tests. Opus, effort high. |
 | `reviewer` | Last-resort read-only review when Codex and OpenCode are both unavailable. Opus, effort high. |
+| `advisor` | Read-only second opinion for the main session: "check with the advisor". Fable, effort high (0.23.10). |
 | `breaker` | Tries to break the running app. Opus, effort high, no Write/Edit. |
 | `checker` | Read-only routine checks: `/ai:preship` groups 1–5, device and simulator QA, screenshot reviews. Sonnet, effort medium (Opus until 0.18.1). |
 | `grunt` | Mechanical work: through the cheap lane while it is on, itself on Sonnet (effort medium) when the lane is off or every cheap model is limited (it calls `grunt-run --no-claude`). |
@@ -45,7 +46,7 @@ The marketplace is a local directory, so the plugin loads in place: edit anythin
 
 | Alias | Main | Subagents |
 | --- | --- | --- |
-| `cc-opus` | `opus[1m]` (Opus 5.5, 1M context), `$CC_OPUS_EFFORT` (default medium), no advisor (0.23.9). The daily driver. | Each agent file decides (`CLAUDE_CODE_SUBAGENT_MODEL=opus` only covers agents that name no model). |
+| `cc-opus` | `opus[1m]` (Opus 5.5, 1M context), `$CC_OPUS_EFFORT` (default medium), no `--advisor` (0.23.9), the `advisor` agent on request (0.23.10). The daily driver. | Each agent file decides (`CLAUDE_CODE_SUBAGENT_MODEL=opus` only covers agents that name no model). |
 | `cc-fable` | Fable, high. For what Opus gets wrong. | Same as cc-opus. |
 | `cc-sonnet` | Sonnet, high. Short, cheaper sessions. | Forced to Sonnet. |
 
@@ -243,6 +244,7 @@ Report-first pruning of low-value tests: tests that restate the code, copied fix
 
 ## Changelog
 
+- **0.23.10** (21 Dec 2026): the `advisor` agent replaces Claude Code's Advisor, so "check with the advisor" works again. It is a read-only subagent pinned to Fable at effort high (`agents/advisor.md`). A new work rule tells every session when to call it: when you ask, before it commits to an approach on a hard or hard-to-reverse task, and when two tries at a problem have failed. Three differences from the Advisor. (1) It sees only the brief the session writes, not the conversation, so the rule asks for the goal, what was tried, the files or diff and the exact question. (2) Its report starts with `ADVISOR: <model>`, because `cc-sonnet` forces every subagent to Sonnet and the advisor with them. In a `cc-fable` session it is the session's own model. In both cases the rule sends the second view to Codex. (3) Nothing calls it on its own schedule: the `implementer` and the `verifier` have no Agent tool and stay without advisor steps. Checked on 21 Dec with two headless runs in a scratch repo: from Opus with the `cc-opus` environment the agent ran on `claude-fable-5-2` (69 s, 10 tool calls, about $0.98 for the whole run at API prices), and with the `cc-sonnet` environment it ran on `claude-sonnet-5-6` and said so in its first line. The first run fetched docs and ran the file in Node, so the agent's prompt now limits both.
 - **0.23.9** (19 Dec 2026): no advisor anywhere. Claude Code deprecated the Advisor and turns it off on 5 Jan 2027. `cc-opus` drops `--advisor fable` and `cc-sonnet` drops `--advisor opus`. `cc-sonnet-solo` is gone, because it is now the same as `cc-sonnet`. The `implementer` and `verifier` no longer consult an advisor or report an `ADVISOR:` line, and the `/ai:loop` report no longer carries it. For a session that needs stronger judgment, start `cc-fable`.
 - **0.23.8** (14 Dec 2026): the Codex tiers move from `aliases.zsh` to `ai/codex-tiers.sh`, which `codex-review` reads itself. Why: the 14 Dec mojatable relay was started by a bash script in a Rex pane, so it never loaded `aliases.zsh`. Its diff reviews and its recheck ran on the `config.toml` model (`gpt-6-astra`) at 3 to 4 points of the week each, and one took the week from 96 % to 100 %. The spec boost tier moves from Astra low to Sol medium, like the other boost tiers: two Astra spec reviews on 13 Dec cost 3 to 4 points each, not the 1.2 % measured in October. New check `evals/codex-tiers.sh`.
 - **0.23.7** (14 Dec 2026): the weekly floor reads `/usage` again. Claude Code now prints "day 1 of 7 ·" before "resets" on the week line, so `_limits.py week` found nothing and every relay reading on 14 Dec logged `week unknown`: the floor never paused a run. Both forms parse now. New case in `evals/limits-reset.sh`.
